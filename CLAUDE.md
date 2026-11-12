@@ -818,9 +818,11 @@ later event matches on. `record(…, identified=True)` now creates a company for
   domain is final rather than late. On the events path a first-time buyer has no domain only
   because ① lags ②, and a repeat buyer known to the CRM by domain alone would be duplicated by
   a placeholder created then.
-- **A placeholder is the one record whose `name` and `domain` get written later.** It is ours
-  and says nothing, so a real company name, or a domain that names an organisation, replaces
-  or fills it the first time one arrives. A real record is still never touched.
+- **A placeholder is the one record whose `name` gets written later.** It is ours and says
+  nothing, so a real company name replaces it the first time one arrives. Its `domain` is
+  **not** filled in later: the record was found by account id, so no domain search ran, and
+  the domain could already belong to another company. Two records sharing a domain is a merge
+  for a human, not something to write. A real record is still never touched.
 - Buyers declined before this change are not backfilled: the address has already landed, and
   the identification fires only on rows past the watermark. Create those by hand.
 
@@ -831,7 +833,7 @@ Nothing outside this table is ever touched — not `lifecyclestage`, not the own
 
 | Property | On create | On an existing company |
 | :--- | :--- | :--- |
-| `domain` | set from the feed, unless free mail or ours | **never written**, unless the record is a placeholder with none |
+| `domain` | set from the feed, unless free mail or ours | **never written** |
 | `name` | the real `company_name`, else a placeholder when there is no domain | **never written**, unless it is a placeholder |
 | `aws_data_source` | set to `aws_marketplace` | **never written** |
 | `primary_aws_account_id` | set | written **only when empty** |

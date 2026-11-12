@@ -153,7 +153,6 @@ CHANGE_LABELS = {
     PRIMARY_ACCOUNT: "AWS account",
     ALL_ACCOUNTS: "AWS account",
     "name": "company name",
-    "domain": "domain",
 }
 
 
@@ -451,26 +450,25 @@ def _merge_list(existing, additions):
     return "\n".join(ordered) if ordered != current else None
 
 
-def _updates(properties, aws_account_id, fields, lists, domain="", name=""):
+def _updates(properties, aws_account_id, fields, lists, name=""):
     """Which properties actually need writing, given what the record already holds.
 
     Anything already populated by another source is left alone. `domain`, `name`
     and `aws_data_source` are never written to a real record: the CRM's values
     for those are better than the feed's, measurably so.
 
-    A placeholder is the one exception, because it is ours and says nothing. A
-    buyer created as `Unknown AWS customer …` takes a real company name, and a
-    domain that names an organisation, the first time either arrives.
+    A placeholder's `name` is the one exception, because it is ours and says
+    nothing: it takes a real company name the first time one arrives. Its
+    `domain` is not filled in later. The record was found by account id, so no
+    domain search ran, and writing one could give it the domain of a company the
+    CRM already holds — two records sharing an identity, which is a merge for a
+    human to decide.
     """
     updates = {}
     padded = account_key(aws_account_id)
 
-    if is_placeholder(properties.get("name")):
-        if _clean(name) and not is_placeholder(name):
-            updates["name"] = _clean(name)
-        domain = usable_domain(domain)
-        if domain and not _clean(properties.get("domain")):
-            updates["domain"] = domain
+    if is_placeholder(properties.get("name")) and _clean(name) and not is_placeholder(name):
+        updates["name"] = _clean(name)
 
     if padded:
         # Only when empty. Overwriting would move a company's primary account to
@@ -567,7 +565,7 @@ def record(aws_account_id, domain="", name="", fields=None, lists=None, identifi
             # company was created.
             created = True
 
-        updates = _updates(properties, padded, fields, lists, domain, name)
+        updates = _updates(properties, padded, fields, lists, name)
         if updates:
             if not _api(
                 "PATCH", f"/crm/v3/objects/companies/{company_id}", {"properties": updates}

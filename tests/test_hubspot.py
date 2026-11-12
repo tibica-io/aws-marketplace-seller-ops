@@ -413,22 +413,21 @@ def placeholder_company(api, **extra):
     }
 
 
-def test_a_placeholder_takes_a_real_name_and_domain_when_they_arrive(api):
+def test_a_placeholder_takes_a_real_name_when_one_arrives(api):
     placeholder_company(api)
 
-    result = hubspot.record("000000000012", domain="newbuyer.example", name="New Buyer Ltd")
+    result = hubspot.record("000000000012", domain="gmail.com", name="New Buyer Ltd")
 
-    assert patches(api)[0]["payload"]["properties"] == {
-        "name": "New Buyer Ltd",
-        "domain": "newbuyer.example",
-    }
+    assert patches(api)[0]["payload"]["properties"] == {"name": "New Buyer Ltd"}
     assert hubspot.notable(result) is True
 
 
-def test_a_placeholder_never_takes_a_free_mail_domain(api):
+def test_a_placeholder_is_never_given_a_domain_later(api):
+    # Found by account id, so no domain search ran: the domain may already
+    # belong to another company, and two records sharing one is a human's merge.
     placeholder_company(api)
 
-    result = hubspot.record("000000000012", domain="gmail.com", identified=True)
+    result = hubspot.record("000000000012", domain="newbuyer.example", identified=True)
 
     assert patches(api) == []
     assert result["action"] == hubspot.UNCHANGED
