@@ -810,18 +810,20 @@ A buyer on free mail (or with no address domain at all) used to be declined outr
 threw away their AWS account id — the one durable fact we hold about them, and the key every
 later event matches on. `record(…, identified=True)` now creates a company for them anyway:
 
-- **Named `Unknown AWS customer <account id>`** unless AWS gave a real `company_name`, and
-  **with no `domain`**. Not `gmail.com`, and not a fake address on it: HubSpot treats a company
-  domain as identity, so every gmail buyer would collapse into one record and attract every
-  gmail contact. A company needs a name or a domain, not both.
+- **Named `Unknown AWS customer <account id>`** unless AWS gave a real `company_name`, with
+  **domain `<account id>.unknown-aws-customer.invalid`** and website `https://` that. The
+  portal requires a website, and a company domain is identity there, so it must be unique per
+  buyer: never `gmail.com`, or every gmail buyer would collapse into one record and attract
+  every gmail contact. `.invalid` is reserved (RFC 2606), so it can never be a real company's
+  domain or match anyone's email.
 - **Only on the AddressFeed path.** `identified` means the address has landed, so an unusable
   domain is final rather than late. On the events path a first-time buyer has no domain only
   because ① lags ②, and a repeat buyer known to the CRM by domain alone would be duplicated by
   a placeholder created then.
 - **A placeholder is the one record whose `name` gets written later.** It is ours and says
   nothing, so a real company name replaces it the first time one arrives. Its `domain` is
-  **not** filled in later: the record was found by account id, so no domain search ran, and
-  the domain could already belong to another company. Two records sharing a domain is a merge
+  **not** replaced later: the record was found by account id, so no domain search ran, and
+  the new domain could already belong to another company. Two records sharing a domain is a merge
   for a human, not something to write. A real record is still never touched.
 - Buyers declined before this change are not backfilled: the address has already landed, and
   the identification fires only on rows past the watermark. Create those by hand.
@@ -833,7 +835,8 @@ Nothing outside this table is ever touched — not `lifecyclestage`, not the own
 
 | Property | On create | On an existing company |
 | :--- | :--- | :--- |
-| `domain` | set from the feed, unless free mail or ours | **never written** |
+| `domain` | set from the feed; `<id>.unknown-aws-customer.invalid` for a placeholder | **never written** |
+| `website` | `https://` + the domain above | **never written** |
 | `name` | the real `company_name`, else a placeholder when there is no domain | **never written**, unless it is a placeholder |
 | `aws_data_source` | set to `aws_marketplace` | **never written** |
 | `primary_aws_account_id` | set | written **only when empty** |

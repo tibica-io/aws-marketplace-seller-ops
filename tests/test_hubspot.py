@@ -346,6 +346,7 @@ def test_a_new_company_is_created_from_a_real_domain(api):
 
     properties = creates(api)[0]["payload"]["properties"]
     assert properties["domain"] == "newbuyer.example"
+    assert properties["website"] == "https://newbuyer.example"
     assert properties["name"] == "New Buyer Ltd"
     assert properties[hubspot.PRIMARY_ACCOUNT] == "000000000012"
     assert properties[hubspot.DATA_SOURCE] == hubspot.DATA_SOURCE_VALUE
@@ -367,7 +368,8 @@ def test_an_identified_free_mail_buyer_gets_a_placeholder_company(api):
     properties = creates(api)[0]["payload"]["properties"]
     assert result["action"] == hubspot.CREATED
     assert properties["name"] == "Unknown AWS customer 000000000012"
-    assert "domain" not in properties
+    assert properties["domain"] == "000000000012.unknown-aws-customer.invalid"
+    assert properties["website"] == "https://000000000012.unknown-aws-customer.invalid"
     assert properties[hubspot.PRIMARY_ACCOUNT] == "000000000012"
     assert properties[hubspot.ALL_ACCOUNTS] == "000000000012"
     assert properties[hubspot.DATA_SOURCE] == hubspot.DATA_SOURCE_VALUE
@@ -386,7 +388,7 @@ def test_a_real_company_name_beats_the_placeholder(api):
 
     properties = creates(api)[0]["payload"]["properties"]
     assert properties["name"] == "Free Mail Ltd"
-    assert "domain" not in properties
+    assert properties["domain"] == "000000000012.unknown-aws-customer.invalid"
 
 
 def test_an_unidentified_free_mail_buyer_is_still_declined(api):
@@ -403,7 +405,7 @@ def placeholder_company(api, **extra):
                 "id": "77",
                 "properties": {
                     "name": "Unknown AWS customer 000000000012",
-                    "domain": "",
+                    "domain": "000000000012.unknown-aws-customer.invalid",
                     hubspot.PRIMARY_ACCOUNT: "000000000012",
                     hubspot.ALL_ACCOUNTS: "000000000012",
                     **extra,
@@ -411,6 +413,14 @@ def placeholder_company(api, **extra):
             }
         ]
     }
+
+
+def test_placeholder_domains_are_unique_per_account(api):
+    hubspot.record("000000000012", domain="gmail.com", identified=True)
+    hubspot.record("000000000013", domain="gmail.com", identified=True)
+
+    domains = [call["payload"]["properties"]["domain"] for call in creates(api)]
+    assert len(set(domains)) == 2
 
 
 def test_a_placeholder_takes_a_real_name_when_one_arrives(api):

@@ -121,6 +121,12 @@ PRODUCTS = "aws_marketplace_products"
 # later can replace it; see `_updates()`.
 PLACEHOLDER_NAME_PREFIX = "Unknown AWS customer "
 
+# The portal requires every company to have a website, and a company's domain is
+# its identity there, so a placeholder gets one of its own: unique because it
+# carries the account id, and under `.invalid` (RFC 2606) so it can never be a
+# real company's domain or match anybody's email address.
+PLACEHOLDER_DOMAIN_SUFFIX = "unknown-aws-customer.invalid"
+
 # The value added to the existing `aws_data_source` enumeration, so a company
 # this stack created is distinguishable from one an infrastructure scan found.
 DATA_SOURCE_VALUE = "aws_marketplace"
@@ -271,6 +277,10 @@ def _search_values(aws_account_id):
 
 def placeholder_name(aws_account_id):
     return f"{PLACEHOLDER_NAME_PREFIX}{aws_account_id}"
+
+
+def placeholder_domain(aws_account_id):
+    return f"{aws_account_id}.{PLACEHOLDER_DOMAIN_SUFFIX}"
 
 
 def is_placeholder(name):
@@ -623,18 +633,19 @@ def _create(aws_account_id, domain, name, identified=False):
     }
     # Only a real company_name is a name, the same rule the Slack cards follow.
     # HubSpot fills a blank one from the domain itself, which is a better guess
-    # than ours would be. With no domain there is nothing to fill it from, so the
-    # placeholder says plainly that we do not know.
-    if domain:
-        properties["domain"] = domain
+    # than ours would be. With no real domain there is nothing to fill it from,
+    # so the placeholder says plainly that we do not know.
     if _clean(name):
         properties["name"] = _clean(name)
     elif not domain:
         properties["name"] = placeholder_name(aws_account_id)
+    domain = domain or placeholder_domain(aws_account_id)
+    properties["domain"] = domain
+    properties["website"] = f"https://{domain}"
 
     created = _api("POST", "/crm/v3/objects/companies", {"properties": properties})
     company_id = (created or {}).get("id") or ""
     if not company_id:
         return "", {}, "the CRM rejected the create"
-    print(f"HubSpot: created company {company_id} for {aws_account_id} ({domain or 'no domain'})")
+    print(f"HubSpot: created company {company_id} for {aws_account_id} ({domain})")
     return company_id, properties, ""
