@@ -358,6 +358,82 @@ def test_no_company_is_created_for_a_free_mail_buyer(api):
     assert creates(api) == []
 
 
+def test_an_identified_free_mail_buyer_gets_a_placeholder_company(api):
+    # Declining lost the AWS account id, the one durable fact we hold about a
+    # buyer on free mail. The domain is still never written: it would make every
+    # account on that mail provider look like one company.
+    result = hubspot.record("000000000012", domain="gmail.com", identified=True)
+
+    properties = creates(api)[0]["payload"]["properties"]
+    assert result["action"] == hubspot.CREATED
+    assert properties["name"] == "Unknown AWS customer 000000000012"
+    assert "domain" not in properties
+    assert properties[hubspot.PRIMARY_ACCOUNT] == "000000000012"
+    assert properties[hubspot.ALL_ACCOUNTS] == "000000000012"
+    assert properties[hubspot.DATA_SOURCE] == hubspot.DATA_SOURCE_VALUE
+
+
+def test_an_identified_buyer_with_no_domain_at_all_gets_a_placeholder_too(api):
+    hubspot.record("000000000012", domain="", identified=True)
+
+    assert creates(api)[0]["payload"]["properties"]["name"].startswith(
+        hubspot.PLACEHOLDER_NAME_PREFIX
+    )
+
+
+def test_a_real_company_name_beats_the_placeholder(api):
+    hubspot.record("000000000012", domain="gmail.com", name="Free Mail Ltd", identified=True)
+
+    properties = creates(api)[0]["payload"]["properties"]
+    assert properties["name"] == "Free Mail Ltd"
+    assert "domain" not in properties
+
+
+def test_an_unidentified_free_mail_buyer_is_still_declined(api):
+    # On the events path a new buyer's address has not landed yet; a placeholder
+    # made then would duplicate a company the CRM knows by domain alone.
+    assert hubspot.record("000000000012", domain="")["action"] == hubspot.DECLINED
+    assert creates(api) == []
+
+
+def placeholder_company(api, **extra):
+    api["responses"]["search:primary_aws_account_id"] = {
+        "results": [
+            {
+                "id": "77",
+                "properties": {
+                    "name": "Unknown AWS customer 000000000012",
+                    "domain": "",
+                    hubspot.PRIMARY_ACCOUNT: "000000000012",
+                    hubspot.ALL_ACCOUNTS: "000000000012",
+                    **extra,
+                },
+            }
+        ]
+    }
+
+
+def test_a_placeholder_takes_a_real_name_and_domain_when_they_arrive(api):
+    placeholder_company(api)
+
+    result = hubspot.record("000000000012", domain="newbuyer.example", name="New Buyer Ltd")
+
+    assert patches(api)[0]["payload"]["properties"] == {
+        "name": "New Buyer Ltd",
+        "domain": "newbuyer.example",
+    }
+    assert hubspot.notable(result) is True
+
+
+def test_a_placeholder_never_takes_a_free_mail_domain(api):
+    placeholder_company(api)
+
+    result = hubspot.record("000000000012", domain="gmail.com", identified=True)
+
+    assert patches(api) == []
+    assert result["action"] == hubspot.UNCHANGED
+
+
 def test_no_company_is_created_without_a_name(api):
     # ~47% of accounts never resolve to a company name. HubSpot fills a blank one
     # from the domain, which is a better guess than deriving one ourselves --

@@ -432,6 +432,7 @@ def post_identifications(new_rows, message):
                     name=lookups.company_name(aws_id),
                     fields=fields,
                     lists=lists,
+                    identified=True,
                 )
             except Exception as error:
                 print(f"{feeds.ADDRESS_FEED}: could not sync {aws_id} to HubSpot: {error}")

@@ -757,8 +757,9 @@ different company names, `amazon.com` covers 5. `find_company()` therefore match
 `primary_aws_account_id`, then `aws_account_ids_all`, and only then on domain, sequentially
 rather than as one OR'd query: HubSpot would return whichever match *it* thought most
 relevant, and a domain match is the weaker claim. A free-mail or configured-skip domain is
-never used to match at all, and never creates a company —
-13 of the 18 unmatched accounts are in exactly that state, so declining is the common path.
+never used to match and never written to a company — 13 of the 18 unmatched accounts are in
+exactly that state. Those buyers still get a company once identified, under a placeholder
+name; see "Placeholder companies" below.
 
 **Leading zeros are already stripped in the portal, inconsistently.** One company holds an
 11-digit `primary_aws_account_id` for a buyer whose real id starts with a zero, while
@@ -800,7 +801,28 @@ claim on the list:
    and our own domains, so it is never reached for 34 of the 60 accounts.
 
 At most three calls, and only on the way to a miss; one call in the common case. On a miss
-with no usable domain, nothing is created and nothing is written.
+with no usable domain, the events path creates nothing; the AddressFeed path creates a
+placeholder.
+
+### Placeholder companies
+
+A buyer on free mail (or with no address domain at all) used to be declined outright, which
+threw away their AWS account id — the one durable fact we hold about them, and the key every
+later event matches on. `record(…, identified=True)` now creates a company for them anyway:
+
+- **Named `Unknown AWS customer <account id>`** unless AWS gave a real `company_name`, and
+  **with no `domain`**. Not `gmail.com`, and not a fake address on it: HubSpot treats a company
+  domain as identity, so every gmail buyer would collapse into one record and attract every
+  gmail contact. A company needs a name or a domain, not both.
+- **Only on the AddressFeed path.** `identified` means the address has landed, so an unusable
+  domain is final rather than late. On the events path a first-time buyer has no domain only
+  because ① lags ②, and a repeat buyer known to the CRM by domain alone would be duplicated by
+  a placeholder created then.
+- **A placeholder is the one record whose `name` and `domain` get written later.** It is ours
+  and says nothing, so a real company name, or a domain that names an organisation, replaces
+  or fills it the first time one arrives. A real record is still never touched.
+- Buyers declined before this change are not backfilled: the address has already landed, and
+  the identification fires only on rows past the watermark. Create those by hand.
 
 ### Every property this stack can write
 
@@ -809,8 +831,8 @@ Nothing outside this table is ever touched — not `lifecyclestage`, not the own
 
 | Property | On create | On an existing company |
 | :--- | :--- | :--- |
-| `domain` | set from the feed | **never written** |
-| `name` | set, only if a real `company_name` resolved | **never written** |
+| `domain` | set from the feed, unless free mail or ours | **never written**, unless the record is a placeholder with none |
+| `name` | the real `company_name`, else a placeholder when there is no domain | **never written**, unless it is a placeholder |
 | `aws_data_source` | set to `aws_marketplace` | **never written** |
 | `primary_aws_account_id` | set | written **only when empty** |
 | `aws_account_ids_all` | set | appended, deduplicated |
@@ -901,7 +923,7 @@ result rather than an id, and `hubspot.notable()` decides whether it is worth sa
 | an agreement, offer, product, first-subscription date or account id changed | 🔗 threaded reply under the card |
 | the write **failed** | ⚠️ threaded reply |
 | only `last_event` / `last_event_date` / `aws_source_account_ref` moved | **nothing** |
-| declined — free mail, one of ours, nothing to change | **nothing** |
+| declined — one of ours, or not yet identified with no usable domain | **nothing** |
 
 - **The routine filter is the whole design.** `last_event` moves on *every* customer event, so
   announcing an update as such would add a Slack message to every card in the channel to
@@ -1540,7 +1562,7 @@ owns retained resources.
 
 ## Testing
 
-`pytest` — 516 tests, offline, under a second. `pip install -r requirements-dev.txt` first; the
+`pytest` — 535 tests, offline, under a second. `pip install -r requirements-dev.txt` first; the
 system `python3` is 3.9 without boto3, so use a venv on 3.13 to match the runtime.
 
 ### Verifying a live deployment

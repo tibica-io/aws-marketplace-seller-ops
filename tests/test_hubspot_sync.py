@@ -20,7 +20,7 @@ def recorded(monkeypatch):
     """Capture `hubspot.record()` calls instead of reaching HubSpot."""
     calls = []
 
-    def fake_record(aws_account_id, domain="", name="", fields=None, lists=None):
+    def fake_record(aws_account_id, domain="", name="", fields=None, lists=None, identified=False):
         calls.append(
             {
                 "account": aws_account_id,
@@ -28,6 +28,7 @@ def recorded(monkeypatch):
                 "name": name,
                 "fields": fields or {},
                 "lists": lists or {},
+                "identified": identified,
             }
         )
         return {"action": "updated", "company_id": "company-id", "changed": [], "reason": ""}
@@ -220,6 +221,21 @@ def test_the_address_feed_creates_a_company_even_with_no_card_to_answer(
     assert len(recorded) == 1
     assert recorded[0]["account"] == "000000000001"
     assert recorded[0]["domain"] == "northwind.example"
+
+
+def test_only_the_address_feed_may_create_a_placeholder_company(fake_feeds, recorded, monkeypatch):
+    """The events path sees no domain for a new buyer only because it is early.
+
+    A placeholder created there would duplicate a repeat buyer whose company the
+    CRM knows by domain alone. The address landing is the final word.
+    """
+    monkeypatch.setattr(consumer_handler.event_cards, "thread_for", lambda *a, **k: "")
+    consumer_handler.post_identifications(
+        [{"address_id": "addr-named-aaa=", "insert_date": "2026-01-05T20:00:00Z"}], {}
+    )
+    events_handler.sync_company(agreement_event())
+
+    assert [call["identified"] for call in recorded] == [True, False]
 
 
 def test_a_crm_failure_does_not_stop_an_identification(fake_feeds, monkeypatch):
