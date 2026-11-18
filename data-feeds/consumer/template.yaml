@@ -1,0 +1,248 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  AWS Marketplace Data Feeds delivery consumer. Subscribes to the Marketplace
+  data feeds SNS topic and posts deliveries that contain new records to Slack
+  (#aws-marketplace) under the AWS Marketplace bot identity. Feed CSVs are
+  cumulative month snapshots, so a DynamoDB watermark table tracks what has
+  already been announced; deliveries with nothing new stay out of the channel.
+
+Parameters:
+  ProjectPrefix:
+    Type: String
+    Default: perfsys-aws-seller-marketplace
+    Description: A prefix used to name all resources for easy identification.
+
+  # Everything an operator configures lives outside this template: the tokens in
+  # Secrets Manager, the rest as one JSON document in SSM written by
+  # scripts/configure.py. See shared/python/settings.py and docs/setup.md.
+
+  DataFeedsTopicArnParameter:
+    # Named *Parameter rather than reusing the old String parameter's name on
+    # purpose: an existing stack reuses a parameter's stored value on update and
+    # ignores the default, so the old name would hand CloudFormation an ARN to
+    # look up as an SSM parameter name and fail the deploy.
+    Type: AWS::SSM::Parameter::Value<String>
+    Description: >
+      SSM parameter holding the ARN of the AWS Marketplace Data Feeds SNS topic
+      this Lambda subscribes to. Written by scripts/configure.py.
+    Default: /perfsys-aws-seller-marketplace/data-feeds/topic-arn
+
+  DataFeedsBucket:
+    Type: String
+    Description: Name of the S3 bucket holding data feed CSVs.
+    Default: perfsys-aws-seller-marketplace-commerce-analytics-customer-data
+
+  DataFeedsKmsKeyArnParameter:
+    Type: AWS::SSM::Parameter::Value<String>
+    Description: >
+      SSM parameter holding the ARN of the KMS key encrypting the data feeds
+      bucket. Written by scripts/configure.py.
+    Default: /perfsys-aws-seller-marketplace/data-feeds/kms-key-arn
+
+  EventCardTableName:
+    Type: String
+    Description: >
+      DynamoDB table mapping an AWS account id to the Slack ts of the last card
+      announcing it, so a customer identification can thread under the
+      subscription card that showed a bare account id. Owned and written by the
+      events stack; read-only here. Referenced by name, not !ImportValue, so the
+      two stacks keep independent deploy orders — an absent table degrades to no
+      identification being posted. Set to an empty string to disable.
+    Default: perfsys-aws-seller-marketplace-event-cards
+
+Resources:
+
+  # Highest insert_date already announced per feed. Retained on stack deletion:
+  # losing it re-seeds every feed and suppresses a day of genuine records.
+  FeedWatermarkTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName: !Sub '${ProjectPrefix}-data-feeds-watermarks'
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: feed_type
+          AttributeType: S
+      KeySchema:
+        - AttributeName: feed_type
+          KeyType: HASH
+
+  # feeds.py / lookups.py / formatting.py live in shared/python/ at the repo root
+  # and are packaged as a layer, because the events stack needs the same joins to
+  # name products and customers. Each stack builds its own layer version from that
+  # one source, so neither stack has to be deployed before the other.
+  SharedLookupsLayer:
+    Type: AWS::Serverless::LayerVersion
+    DeletionPolicy: Delete
+    Properties:
+      LayerName: !Sub '${ProjectPrefix}-shared-lookups-feeds'
+      Description: Data feed readers and id-to-name lookups shared with the events stack.
+      ContentUri: ../../shared/
+      CompatibleRuntimes:
+        - python3.13
+      RetentionPolicy: Delete
+
+  DataFeedDeliveryHandler:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub '${ProjectPrefix}-data-feed-handler'
+      CodeUri: src/
+      Handler: handler.handler
+      Layers:
+        - !Ref SharedLookupsLayer
+      Runtime: python3.13
+      Architectures:
+        - arm64
+      # Resolving ids to names reads the five small dimension feeds per delivery.
+      Timeout: 60
+      MemorySize: 512
+      Environment:
+        Variables:
+          CONFIG_PARAMETER: !Sub '/${ProjectPrefix}/config'
+          SLACK_TOKEN_SECRET: !Sub '${ProjectPrefix}/slack-token'
+          DATA_FEEDS_BUCKET: !Ref DataFeedsBucket
+          WATERMARK_TABLE: !Ref FeedWatermarkTable
+          EVENT_CARD_TABLE: !Ref EventCardTableName
+          HUBSPOT_TOKEN_SECRET: !Sub '${ProjectPrefix}/hubspot-token'
+      Policies:
+        - AWSLambdaBasicExecutionRole
+        - Statement:
+            - Effect: Allow
+              Action:
+                - ssm:GetParameter
+              Resource: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ProjectPrefix}/config'
+            # The trailing wildcard matches the six random characters Secrets
+            # Manager appends to every secret ARN.
+            - Effect: Allow
+              Action:
+                - secretsmanager:GetSecretValue
+              Resource:
+                - !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${ProjectPrefix}/slack-token-*'
+                - !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${ProjectPrefix}/hubspot-token-*'
+            - Effect: Allow
+              Action:
+                - s3:GetObject
+              Resource: !Sub 'arn:aws:s3:::${DataFeedsBucket}/*'
+            # Partition discovery for the dimension feeds used to resolve names.
+            - Effect: Allow
+              Action:
+                - s3:ListBucket
+              Resource: !Sub 'arn:aws:s3:::${DataFeedsBucket}'
+            - Effect: Allow
+              Action:
+                - kms:Decrypt
+              Resource: !Ref DataFeedsKmsKeyArnParameter
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:PutItem
+              Resource: !GetAtt FeedWatermarkTable.Arn
+            # Read-only, and the table belongs to the events stack. Named by
+            # convention rather than imported so neither stack gates the other's
+            # deploy; the ARN is therefore built from the name, not !GetAtt. If
+            # the table is absent the read logs and the identification is simply
+            # not posted.
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+              Resource: !Sub
+                - 'arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${Name}'
+                - Name: !Ref EventCardTableName
+            # Tax-compliant listing fee invoices, attached to a "tax on AWS fee"
+            # line. Read-only, and neither operation supports resource-level
+            # permissions, so the resource has to be '*'.
+            - Effect: Allow
+              Action:
+                - invoicing:GetInvoicePDF
+                - invoicing:ListInvoiceSummaries
+              Resource: '*'
+      Events:
+        SnsTrigger:
+          Type: SNS
+          Properties:
+            Topic: !Ref DataFeedsTopicArnParameter
+
+  # The one scheduled job in this stack. Everything else announces an event as it
+  # arrives; this answers the question the accountant asks every month, and it
+  # posts whether or not the month had any invoices — a quiet month is a fact to
+  # state, not an absence to infer.
+  MonthEndPackLambda:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub '${ProjectPrefix}-month-end-pack'
+      CodeUri: src/
+      Handler: month_end.handler_entry
+      Layers:
+        - !Ref SharedLookupsLayer
+      Runtime: python3.13
+      Architectures:
+        - arm64
+      # Two feed partitions, one invoice listing, then a PDF fetch per invoice —
+      # roughly a dozen round trips to the invoicing API plus their downloads.
+      Timeout: 300
+      MemorySize: 1024
+      Environment:
+        Variables:
+          CONFIG_PARAMETER: !Sub '/${ProjectPrefix}/config'
+          SLACK_TOKEN_SECRET: !Sub '${ProjectPrefix}/slack-token'
+          DATA_FEEDS_BUCKET: !Ref DataFeedsBucket
+      Events:
+        MonthlySchedule:
+          Type: Schedule
+          Properties:
+            Name: !Sub '${ProjectPrefix}-month-end-pack-schedule'
+            Description: >
+              Posts last month's sales and listing fee invoices with their PDFs.
+              The 5th, because the final feed delivery for a month lands on the
+              1st or 2nd and the feed lags its business event by 15-32 h.
+            Schedule: cron(0 7 5 * ? *)
+      Policies:
+        - AWSLambdaBasicExecutionRole
+        - Statement:
+            - Effect: Allow
+              Action:
+                - ssm:GetParameter
+              Resource: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ProjectPrefix}/config'
+            # The trailing wildcard matches the six random characters Secrets
+            # Manager appends to every secret ARN.
+            - Effect: Allow
+              Action:
+                - secretsmanager:GetSecretValue
+              Resource:
+                - !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${ProjectPrefix}/slack-token-*'
+            - Effect: Allow
+              Action:
+                - s3:GetObject
+              Resource: !Sub 'arn:aws:s3:::${DataFeedsBucket}/*'
+            # Naming the buyer behind each listing fee reads the dimension feeds
+            # through lookups.py, which discovers their partitions by listing.
+            - Effect: Allow
+              Action:
+                - s3:ListBucket
+              Resource: !Sub 'arn:aws:s3:::${DataFeedsBucket}'
+            - Effect: Allow
+              Action:
+                - kms:Decrypt
+              Resource: !Ref DataFeedsKmsKeyArnParameter
+            # Neither invoicing operation supports resource-level permissions, so
+            # the resource has to be '*'. Both are read-only.
+            - Effect: Allow
+              Action:
+                - invoicing:GetInvoicePDF
+                - invoicing:ListInvoiceSummaries
+              Resource: '*'
+
+Outputs:
+  HandlerFunctionArn:
+    Description: ARN of the data feed delivery handler Lambda
+    Value: !GetAtt DataFeedDeliveryHandler.Arn
+
+  WatermarkTableName:
+    Description: DynamoDB table holding the last announced insert_date per feed
+    Value: !Ref FeedWatermarkTable
+
+  MonthEndPackFunctionArn:
+    Description: ARN of the scheduled month-end accounting pack
+    Value: !GetAtt MonthEndPackLambda.Arn

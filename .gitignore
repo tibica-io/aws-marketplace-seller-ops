@@ -1,0 +1,8 @@
+.idea
+.aws-sam/
+__pycache__/
+*.pyc
+.DS_Store
+.pytest_cache/
+.venv*/
+config.toml

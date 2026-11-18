@@ -1,0 +1,177 @@
+"""The id -> name join chain, and the ways it has silently returned the wrong thing."""
+
+import lookups
+import pytest
+
+
+class TestCustomer:
+    def test_resolves_a_company_name_through_the_address(self, fake_feeds):
+        """Account 1 has two revisions; the newer points at `addr-second-ccc=`,
+        so that address supplies the name."""
+        assert lookups.customer("000000000001") == "Northwind Nordics AB"
+
+    def test_resolves_from_the_hashed_account_id_too(self, fake_feeds):
+        # Transactional feeds carry only the hash, so both keys must work.
+        assert lookups.customer("hash0000000000000000000000000000000000a1") == (
+            "Northwind Nordics AB"
+        )
+
+    def test_never_derives_a_name_from_a_domain(self, fake_feeds):
+        """A domain is not a name.
+
+        Capitalising the first label once posted a test subscription as *Amazon*,
+        because the account's only address detail was an `amazon.com` domain. The
+        account id is an ugly answer but an honest one.
+        """
+        assert lookups.customer("000000000002") == "000000000002"
+
+    def test_falls_back_to_tax_legal_name_before_the_account_id(self, fake_feeds):
+        assert lookups.customer("000000000003") == "Legal Name Only OU"
+
+    def test_falls_back_to_the_account_id_when_nothing_resolves(self, fake_feeds):
+        assert lookups.customer("000000000005") == "000000000005"
+
+    def test_unknown_account_resolves_to_nothing(self, fake_feeds):
+        assert lookups.customer("999999999999") == ""
+        assert lookups.customer("") == ""
+        assert lookups.customer(None) == ""
+
+    def test_preserves_a_leading_zero(self, fake_feeds):
+        """Account ids are strings. Anything that treats one as a number drops the
+        leading zero, which is how Athena served 11-digit ids that neither paste
+        nor join."""
+        assert lookups.customer("000000000005").startswith("0")
+        assert len(lookups.customer("000000000005")) == 12
+
+    def test_newest_revision_of_an_address_wins(self, fake_feeds):
+        """`addr-revised-ggg=` was revised from "Contoso Ltd" to
+        "Contoso Europe Ltd". Account 6 points only at that address, so the
+        later version is the current truth."""
+        assert lookups.customer("000000000006") == "Contoso Europe Ltd"
+
+    def test_newest_account_revision_decides_which_address_is_read(self, fake_feeds):
+        """Two customers of one account id must not be invented, but equally the
+        *current* revision's address is the one that names them."""
+        assert lookups.customer("000000000001") == "Northwind Nordics AB"
+        assert lookups.customer("000000000006") == "Contoso Europe Ltd"
+
+
+class TestCustomerDomain:
+    def test_returns_the_email_domain(self, fake_feeds):
+        assert lookups.customer_domain("000000000002") == "unnamed.example"
+
+    def test_empty_when_the_account_has_no_address(self, fake_feeds):
+        assert lookups.customer_domain("000000000003") == ""
+
+    def test_empty_for_an_unknown_account(self, fake_feeds):
+        assert lookups.customer_domain("999999999999") == ""
+
+
+class TestAccountForAddress:
+    def test_runs_the_join_backwards(self, fake_feeds):
+        """Address rows carry no account reference; the pointer is on the account."""
+        account = lookups.account_for_address("addr-unnamed-bbb=")
+        assert account["aws_account_id"] == "000000000002"
+
+    def test_finds_an_account_via_its_tax_address(self, fake_feeds):
+        account = lookups.account_for_address("addr-tie-2-eee=")
+        assert account["aws_account_id"] == "000000000004"
+
+    def test_none_for_an_orphan_address(self, fake_feeds):
+        assert lookups.account_for_address("addr-orphan-fff=") is None
+
+
+class TestAccountAddressIds:
+    def test_gathers_across_every_revision_of_the_account(self, fake_feeds):
+        """An account is not one row.
+
+        The feeds are bi-temporal, so changing a customer appends another
+        AccountFeed row, and different revisions point at different addresses.
+        Reading only the row handed in made two addresses of one customer look
+        like two customers, and three accounts each produced several
+        "first identification" cards.
+        """
+        account = lookups.account_for_address("addr-named-aaa=")
+        ids = lookups.account_address_ids(account)
+        assert set(ids) == {"addr-named-aaa=", "addr-second-ccc="}
+
+    def test_includes_mailing_and_tax_addresses(self, fake_feeds):
+        account = lookups.account_for_address("addr-tie-1-ddd=")
+        assert set(lookups.account_address_ids(account)) == {
+            "addr-tie-1-ddd=", "addr-tie-2-eee=",
+        }
+
+    def test_empty_for_no_account(self, fake_feeds):
+        assert lookups.account_address_ids(None) == []
+        assert lookups.account_address_ids({}) == []
+
+    def test_does_not_repeat_an_id(self, fake_feeds):
+        account = lookups.account_for_address("addr-named-aaa=")
+        ids = lookups.account_address_ids(account)
+        assert len(ids) == len(set(ids))
+
+
+class TestAddressHistory:
+    def test_returns_every_version_oldest_first(self, fake_feeds):
+        history = lookups.address_history("addr-revised-ggg=")
+        assert len(history) == 2
+        assert [row["insert_date"] for row in history] == sorted(
+            row["insert_date"] for row in history
+        )
+
+    def test_empty_for_an_unknown_address(self, fake_feeds):
+        assert lookups.address_history("addr-nope=") == []
+
+
+class TestOfferName:
+    def test_returns_a_real_offer_name(self, fake_feeds):
+        assert lookups.offer_name("offer-example000001") == "Example Private Offer"
+
+    def test_treats_the_aws_placeholder_as_absent(self, fake_feeds):
+        """AWS names an unnamed draft after its creation timestamp. That is not a
+        name, and showing it makes a draft look like a released offer."""
+        assert lookups.offer_name("offer-draft0000001") != (
+            "Offer created on 2026-03-02T11:30:17.388Z"
+        )
+
+
+class TestProductTitle:
+    def test_resolves_by_product_code(self, fake_feeds):
+        assert lookups.product_title("examplecode0000000000001") == (
+            "Example Hosting Product"
+        )
+
+    def test_resolves_by_product_id(self, fake_feeds):
+        assert lookups.product_title("prod-example0000001") == "Example Hosting Product"
+
+    def test_empty_for_an_unknown_code(self, fake_feeds):
+        assert lookups.product_title("nosuchcode") == ""
+
+
+class TestDegradation:
+    def test_an_unreadable_feed_degrades_to_raw_ids(self, monkeypatch):
+        """Name resolution must never cost us the notification."""
+        import feeds
+
+        def explode(feed_type):
+            raise RuntimeError("S3 unavailable")
+
+        monkeypatch.setattr(feeds, "read_history", explode)
+        lookups.reset()
+        assert lookups.customer("000000000001") == ""
+        assert lookups.customer_domain("000000000001") == ""
+        assert lookups.account_for_address("addr-named-aaa=") is None
+        lookups.reset()
+
+    def test_reset_clears_cached_names(self, fake_feeds):
+        """A warm container must never serve yesterday's snapshot."""
+        assert lookups.customer("000000000002") == "000000000002"
+        fake_feeds["AddressFeed_V1"] = [
+            dict(row, company_name="Renamed Ltd")
+            for row in fake_feeds["AddressFeed_V1"]
+            if row["address_id"] == "addr-unnamed-bbb="
+        ]
+        # Still cached from the first call.
+        assert lookups.customer("000000000002") == "000000000002"
+        lookups.reset()
+        assert lookups.customer("000000000002") == "Renamed Ltd"

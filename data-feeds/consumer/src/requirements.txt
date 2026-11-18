@@ -1,0 +1,6 @@
+slack_sdk==3.33.3
+# Pinned rather than relying on the runtime's bundled copy: the `invoicing`
+# client used by invoices.py only exists from botocore 1.35.71 (Dec 2024), and a
+# runtime that predates it fails at client construction, not at deploy. Costs
+# ~40 MB of package size to remove that class of surprise.
+boto3>=1.36.0

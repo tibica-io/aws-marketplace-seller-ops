@@ -1,0 +1,339 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  IAM role assumed by this repository's GitHub Actions deploy workflow through
+  OIDC. Bootstrap by hand, once — it is the one thing CI cannot deploy for
+  itself:
+
+    aws cloudformation deploy \
+      --stack-name perfsys-aws-seller-marketplace-github-deploy-role \
+      --template-file .github/deploy-role.yaml \
+      --capabilities CAPABILITY_NAMED_IAM \
+      --profile perfsys --region us-east-1
+
+  Then set the repository variable AWS_DEPLOY_ROLE_ARN to the RoleArn output.
+
+  Deliberately a *new* role rather than the account's existing
+  GitHubActionsOIDCRole, which trusts `repo:tibica-io/*` on any ref and carries
+  AmazonS3FullAccess plus AWSLambda_FullAccess. Reusing it would let any branch
+  of any repository in the org deploy this account, and other repositories
+  already depend on it, so it must not be narrowed in place either.
+
+Parameters:
+  ProjectPrefix:
+    Type: String
+    Default: perfsys-aws-seller-marketplace
+
+  GitHubRepository:
+    Type: String
+    Default: tibica-io/aws-marketplace-seller-ops
+
+  RolePrefix:
+    Type: String
+    Default: perfsys-aws-seller-
+    Description: >
+      Prefix the Lambda execution roles are scoped to. Shorter than
+      ProjectPrefix on purpose — see the ExecutionRoles statement.
+
+
+Resources:
+
+  DeployRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${ProjectPrefix}-github-deploy'
+      Description: Deploys the four AWS Marketplace notification stacks from GitHub Actions.
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              # The account's existing GitHub OIDC provider. One provider per
+              # issuer is allowed, so this references rather than creates it.
+              Federated: !Sub 'arn:aws:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com'
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+              StringLike:
+                # A job declaring `environment:` gets an environment-scoped
+                # subject, *not* a ref-scoped one, so both forms are required.
+                # The environments carry the approval gates on GitHub's side;
+                # the ref condition is what stops a pull request branch from
+                # assuming this role at all.
+                token.actions.githubusercontent.com:sub:
+                  - !Sub 'repo:${GitHubRepository}:ref:refs/heads/main'
+                  - !Sub 'repo:${GitHubRepository}:environment:production'
+                  - !Sub 'repo:${GitHubRepository}:environment:production-infra'
+      Policies:
+        - PolicyName: deploy-marketplace-stacks
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+
+              # --- CloudFormation ------------------------------------------
+              # Scoped to the four stacks plus SAM's own managed-bucket stack,
+              # which `--resolve-s3` creates on first use.
+              - Sid: OwnStacks
+                Effect: Allow
+                Action: cloudformation:*
+                Resource:
+                  - !Sub 'arn:aws:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${ProjectPrefix}/*'
+                  - !Sub 'arn:aws:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${ProjectPrefix}-*/*'
+                  - !Sub 'arn:aws:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/aws-sam-cli-managed-default/*'
+
+              - Sid: TemplateInspection
+                # Resourceless by API design.
+                Effect: Allow
+                Action:
+                  - cloudformation:ValidateTemplate
+                  - cloudformation:GetTemplateSummary
+                  - cloudformation:DescribeStacks
+                  - cloudformation:ListStacks
+                  - cloudformation:CreateUploadBucket
+                Resource: '*'
+
+              - Sid: ServerlessTransform
+                # The SAM transform is a CloudFormation-hosted macro.
+                Effect: Allow
+                Action: cloudformation:CreateChangeSet
+                Resource: arn:aws:cloudformation:*:aws:transform/Serverless-2016-10-31
+
+              # --- Deployment artifacts -------------------------------------
+              - Sid: SamArtifactBucket
+                Effect: Allow
+                Action:
+                  - s3:CreateBucket
+                  - s3:PutBucketPolicy
+                  - s3:PutBucketVersioning
+                  - s3:PutBucketTagging
+                  - s3:PutEncryptionConfiguration
+                  - s3:GetBucketLocation
+                  - s3:GetBucketPolicy
+                  - s3:GetObject
+                  - s3:PutObject
+                  - s3:ListBucket
+                Resource:
+                  - arn:aws:s3:::aws-sam-cli-managed-default-samclisourcebucket-*
+                  - arn:aws:s3:::aws-sam-cli-managed-default-samclisourcebucket-*/*
+
+              # --- The feed bucket, KMS key and SNS topic (infra stack) ------
+              # Named resources, adopted in place. The bucket name is historical
+              # and cannot change: renaming it would mean re-subscribing to the
+              # feeds and re-backfilling ten years of history.
+              - Sid: FeedBucket
+                Effect: Allow
+                Action:
+                  - s3:CreateBucket
+                  - s3:GetBucket*
+                  - s3:PutBucket*
+                  - s3:PutEncryptionConfiguration
+                  - s3:GetEncryptionConfiguration
+                  - s3:PutLifecycleConfiguration
+                  - s3:GetLifecycleConfiguration
+                Resource: !Sub 'arn:aws:s3:::${ProjectPrefix}-commerce-analytics-customer-data'
+
+              - Sid: FeedBucketObjects
+                # Read-only: the schema repair script reads nothing from S3, but
+                # the crawler bootstrap and any future verification step do.
+                Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:ListBucket
+                Resource:
+                  - !Sub 'arn:aws:s3:::${ProjectPrefix}-commerce-analytics-customer-data'
+                  - !Sub 'arn:aws:s3:::${ProjectPrefix}-commerce-analytics-customer-data/*'
+
+              - Sid: FeedKmsKey
+                Effect: Allow
+                Action:
+                  - kms:CreateKey
+                  - kms:DescribeKey
+                  - kms:GetKeyPolicy
+                  - kms:PutKeyPolicy
+                  - kms:CreateAlias
+                  - kms:ListAliases
+                  - kms:ListResourceTags
+                  - kms:TagResource
+                  - kms:EnableKeyRotation
+                  - kms:GetKeyRotationStatus
+                Resource: '*'
+
+              - Sid: FeedSnsTopic
+                Effect: Allow
+                Action:
+                  - sns:CreateTopic
+                  - sns:GetTopicAttributes
+                  - sns:SetTopicAttributes
+                  - sns:Subscribe
+                  - sns:Unsubscribe
+                  - sns:ListSubscriptionsByTopic
+                  - sns:ListTagsForResource
+                  - sns:TagResource
+                Resource: !Sub 'arn:aws:sns:${AWS::Region}:${AWS::AccountId}:${ProjectPrefix}-*'
+
+              # --- Lambda stacks --------------------------------------------
+              - Sid: Functions
+                Effect: Allow
+                Action: lambda:*
+                Resource:
+                  - !Sub 'arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:${ProjectPrefix}-*'
+                  - !Sub 'arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:layer:${ProjectPrefix}-*'
+                  - !Sub 'arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:layer:${ProjectPrefix}-*:*'
+
+              - Sid: PublishLayerVersion
+                # Both stacks build their own layer from the same shared/python,
+                # and this action takes no resource.
+                Effect: Allow
+                Action: lambda:GetLayerVersion
+                Resource: '*'
+
+              - Sid: ExecutionRoles
+                # **CloudFormation truncates the stack name in a generated role
+                # name, and by a variable amount.** The two Lambda roles came out
+                # as `perfsys-aws-seller-marketplac-MarketplaceLambdaRole-…` (29
+                # chars of stack name) and
+                # `perfsys-aws-seller-market-DataFeedDeliveryHandlerRo-…` (25),
+                # because the whole thing is squeezed into 64 characters and the
+                # longer logical id eats more of the prefix. So a pattern built
+                # from the full stack name matches *neither*, and there is no
+                # long prefix that can match both -- a third stack with a longer
+                # logical id would truncate further still. The first CI deploy
+                # failed on exactly this: iam:GetRole denied, mid-update, and it
+                # rolled back cleanly.
+                #
+                # `perfsys-aws-seller-*` is therefore the boundary. Still a real
+                # one: nothing else in this account carries that prefix.
+                Effect: Allow
+                Action:
+                  - iam:CreateRole
+                  - iam:DeleteRole
+                  - iam:GetRole
+                  - iam:PassRole
+                  - iam:TagRole
+                  - iam:AttachRolePolicy
+                  - iam:DetachRolePolicy
+                  - iam:PutRolePolicy
+                  - iam:DeleteRolePolicy
+                  - iam:GetRolePolicy
+                  - iam:ListRolePolicies
+                  - iam:ListAttachedRolePolicies
+                Resource: !Sub 'arn:aws:iam::${AWS::AccountId}:role/${RolePrefix}*'
+
+              - Sid: EventRules
+                Effect: Allow
+                Action: events:*
+                Resource: !Sub 'arn:aws:events:${AWS::Region}:${AWS::AccountId}:rule/${ProjectPrefix}-*'
+
+              - Sid: LogGroups
+                Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:DeleteLogGroup
+                  - logs:DescribeLogGroups
+                  - logs:PutRetentionPolicy
+                  - logs:TagResource
+                  - logs:ListTagsForResource
+                  - logs:PutResourcePolicy
+                  - logs:DescribeResourcePolicies
+                Resource: '*'
+
+              - Sid: WatermarkAndCardTables
+                # Both are DeletionPolicy: Retain. The watermark table has no TTL
+                # deliberately -- an expired item is indistinguishable from a
+                # never-seen feed and would swallow a day of real records.
+                Effect: Allow
+                Action: dynamodb:*
+                Resource: !Sub 'arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${ProjectPrefix}-*'
+
+              - Sid: SmokeTest
+                Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !Sub 'arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:${ProjectPrefix}-events-handler'
+
+              - Sid: SmokeTestSimulateExecutionRoles
+                # scripts/smoke_test.py asks IAM what each execution role may do.
+                # That is the check this role exists to make possible: every other
+                # check runs with the caller's own credentials, which are broader
+                # than a function's, so a Lambda missing a permission is invisible
+                # until it runs -- the way this very role missing
+                # ssm:GetParameters reached production.
+                #
+                # Policy metadata only. Simulation evaluates a decision and
+                # returns no data from any resource named in it.
+                Effect: Allow
+                Action: iam:SimulatePrincipalPolicy
+                Resource: !Sub 'arn:aws:iam::${AWS::AccountId}:role/${RolePrefix}*'
+
+              - Sid: SmokeTestDescribeSecrets
+                # A secret's ARN carries a random six-character suffix, so it has
+                # to be looked up before a policy can be simulated against it.
+                # Without this the four role checks skip on the one action that
+                # matters most, and the grant above buys nothing.
+                #
+                # **Describe, never GetSecretValue.** This returns the name, the
+                # ARN and the rotation configuration -- never `SecretString`. CI
+                # not reaching a token is the whole point of keeping them in
+                # Secrets Manager rather than in a workflow secret, and that line
+                # is not crossed here. It does let CI prove a required secret
+                # exists, which is a deployment fact rather than a value.
+                Effect: Allow
+                Action: secretsmanager:DescribeSecret
+                Resource: !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${ProjectPrefix}/*'
+
+              # CloudFormation resolves `AWS::SSM::Parameter::Value` template
+              # parameters with the deployer's credentials, so the deploy role
+              # reads the ARNs scripts/configure.py stored. Read only: writing
+              # configuration is a human's job, not CI's.
+              - Sid: DeployTimeConfiguration
+                Effect: Allow
+                Action:
+                  - ssm:GetParameter
+                  - ssm:GetParameters
+                Resource: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ProjectPrefix}/*'
+
+              # --- Catalog stack --------------------------------------------
+              # Glue resource ARNs are per-object rather than per-stack, so this
+              # is scoped to the one database and the crawlers and classifiers
+              # named after the project.
+              - Sid: GlueCatalog
+                Effect: Allow
+                Action:
+                  - glue:*Database*
+                  - glue:*Table*
+                  - glue:*Partition*
+                  - glue:*Crawler*
+                  - glue:*Classifier*
+                Resource:
+                  - !Sub 'arn:aws:glue:${AWS::Region}:${AWS::AccountId}:catalog'
+                  - !Sub 'arn:aws:glue:${AWS::Region}:${AWS::AccountId}:database/marketplace_data_feeds'
+                  - !Sub 'arn:aws:glue:${AWS::Region}:${AWS::AccountId}:table/marketplace_data_feeds/*'
+                  - !Sub 'arn:aws:glue:${AWS::Region}:${AWS::AccountId}:crawler/${ProjectPrefix}-*'
+
+              - Sid: GlueClassifiers
+                # Classifiers are account-level in IAM: they have no ARN to scope
+                # to, which is a Glue limitation rather than a choice here.
+                Effect: Allow
+                Action:
+                  - glue:CreateClassifier
+                  - glue:DeleteClassifier
+                  - glue:GetClassifier
+                  - glue:GetClassifiers
+                  - glue:UpdateClassifier
+                Resource: '*'
+
+              - Sid: AthenaWorkgroup
+                Effect: Allow
+                Action:
+                  - athena:CreateWorkGroup
+                  - athena:DeleteWorkGroup
+                  - athena:GetWorkGroup
+                  - athena:UpdateWorkGroup
+                  - athena:TagResource
+                  - athena:ListTagsForResource
+                Resource: !Sub 'arn:aws:athena:${AWS::Region}:${AWS::AccountId}:workgroup/${ProjectPrefix}-*'
+
+Outputs:
+  RoleArn:
+    Description: Set this as the repository variable AWS_DEPLOY_ROLE_ARN.
+    Value: !GetAtt DeployRole.Arn

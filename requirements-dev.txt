@@ -1,0 +1,10 @@
+# Test-only dependencies. The Lambdas' own requirements live next to their code
+# (`src/requirements.txt`, `data-feeds/consumer/src/requirements.txt`) and are
+# installed by `sam build`, not from here.
+#
+# The suite never calls AWS: boto3 is needed only because `feeds`, `watermark`
+# and `event_cards` construct clients at module load, and `botocore.exceptions`
+# supplies the ClientError the watermark tests raise.
+pytest==9.1.1
+slack_sdk==3.33.3
+boto3>=1.36.0

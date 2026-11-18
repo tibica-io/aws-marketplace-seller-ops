@@ -1,0 +1,295 @@
+name: Deploy
+
+# The only path to production. Every stack here used to be deployed by hand from
+# a laptop, which let main drift from what was running -- the #aws-marketplace
+# channel move was live for five days before it was committed, and sat unmerged
+# for two months. Deploying from a merge commit makes that impossible.
+#
+# Four stacks, three jobs, two gates:
+#
+#   lambdas  -> events + data feeds consumer      environment: production
+#   catalog  -> Glue database, crawler, Athena    environment: production
+#   infra    -> S3 bucket, KMS key, SNS topic     environment: production-infra
+#
+# `infra` has its own gate because it owns the bucket holding ten years of feed
+# history: replacing it would mean re-subscribing and re-backfilling. It is
+# deployed through a change set that is *checked* for replacements before it is
+# executed, and it only runs when its own template changed.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      deploy_infra:
+        description: Also deploy the infra stack (bucket / KMS / SNS)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  id-token: write   # for the OIDC assume-role
+
+env:
+  AWS_REGION: us-east-1
+  # The one name to change when deploying this repository into another account.
+  # Every SSM parameter and secret is built from it, and the deploys below pass
+  # the parameter *names* explicitly: CloudFormation cannot !Sub a parameter's
+  # Default, so a template default can only ever name one operator's prefix.
+  PROJECT_PREFIX: perfsys-aws-seller-marketplace
+  STACK_EVENTS: perfsys-aws-seller-marketplace
+  STACK_CONSUMER: perfsys-aws-seller-marketplace-data-feeds-consumer
+  STACK_CATALOG: perfsys-aws-seller-marketplace-data-feeds-catalog
+  STACK_INFRA: perfsys-aws-seller-marketplace-commerce-analytics-customer-data
+
+concurrency:
+  # Two deploys of one stack at once leaves CloudFormation in UPDATE_IN_PROGRESS
+  # and the second one simply fails. Queue instead.
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  lambdas:
+    name: Lambda stacks
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - run: pip install -r requirements-dev.txt
+
+      - name: Unit tests
+        # Re-run rather than trusting the CI run on the same commit: this is the
+        # last thing between a merge and production, and it costs seconds.
+        run: pytest
+        env:
+          AWS_DEFAULT_REGION: us-east-1
+          AWS_ACCESS_KEY_ID: testing
+          AWS_SECRET_ACCESS_KEY: testing
+
+      - uses: aws-actions/setup-sam@v2
+        with:
+          use-installer: true
+
+      # Built here rather than downloaded from the CI job's artifacts, and
+      # deliberately: the one deploy accident this repo has had was shipping the
+      # wrong artifact. Building in the same job that deploys removes any
+      # question about which package went out.
+      - name: Build the events stack
+        run: sam build
+
+      - name: Build the data feeds consumer
+        run: |
+          sam build \
+            -t data-feeds/consumer/template.yaml \
+            --build-dir data-feeds/consumer/.aws-sam/build
+
+      - name: Refuse to deploy an unbuilt package
+        # `sam deploy` falls back to zipping CodeUri from source when the build
+        # directory is missing or stale -- no dependencies, and it still prints
+        # "Successfully created/updated stack". A slack_sdk-less events Lambda
+        # reached production that way.
+        run: |
+          set -euo pipefail
+          test -d .aws-sam/build/MarketplaceLambda/slack_sdk
+          D=data-feeds/consumer/.aws-sam/build/DataFeedDeliveryHandler
+          test -d "$D/slack_sdk"
+          test -d "$D/botocore/data/invoicing"
+          M=data-feeds/consumer/.aws-sam/build/MonthEndPackLambda
+          test -d "$M/slack_sdk"
+          test -d "$M/botocore/data/invoicing"
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: us-east-1
+
+      - name: Point SAM at an empty config file
+        # samconfig.toml carries `profile = "perfsys"` for the break-glass local
+        # deploy, and `sam deploy` reads it *even when every value is passed on
+        # the command line* -- it fails with "The config profile (perfsys) could
+        # not be found" against the assumed role. An empty config is cheaper than
+        # deleting a file the humans need, and keeps the two paths independent.
+        run: |
+          echo 'version = 0.1' > "$RUNNER_TEMP/samconfig-ci.toml"
+          echo "SAM_CONFIG=$RUNNER_TEMP/samconfig-ci.toml" >> "$GITHUB_ENV"
+
+      - name: Deploy the events stack
+        run: |
+          sam deploy \
+            --config-file "$SAM_CONFIG" \
+            --stack-name "$STACK_EVENTS" \
+            --region "$AWS_REGION" \
+            --capabilities CAPABILITY_IAM \
+            --resolve-s3 \
+            --no-confirm-changeset \
+            --no-fail-on-empty-changeset \
+            --parameter-overrides \
+              "ProjectPrefix=$PROJECT_PREFIX" \
+              "DataFeedsKmsKeyArnParameter=/$PROJECT_PREFIX/data-feeds/kms-key-arn"
+
+      - name: Deploy the data feeds consumer
+        run: |
+          sam deploy \
+            --config-file "$SAM_CONFIG" \
+            --template-file data-feeds/consumer/.aws-sam/build/template.yaml \
+            --stack-name "$STACK_CONSUMER" \
+            --region "$AWS_REGION" \
+            --capabilities CAPABILITY_IAM \
+            --resolve-s3 \
+            --no-confirm-changeset \
+            --no-fail-on-empty-changeset \
+            --parameter-overrides \
+              "ProjectPrefix=$PROJECT_PREFIX" \
+              "DataFeedsTopicArnParameter=/$PROJECT_PREFIX/data-feeds/topic-arn" \
+              "DataFeedsKmsKeyArnParameter=/$PROJECT_PREFIX/data-feeds/kms-key-arn"
+
+      - name: Smoke test the events Lambda
+        # Confirms the package imports -- which is exactly what an unbuilt
+        # package fails at, at the first invocation rather than at deploy. An
+        # unmapped detail-type posts through format_generic, so this is a real
+        # end-to-end check of layer, handler and Slack client construction.
+        run: |
+          aws lambda invoke --region "$AWS_REGION" \
+            --function-name "$STACK_EVENTS-events-handler" \
+            --payload '{"detail-type":"CI smoke test","source":"ci","detail":{}}' \
+            --cli-binary-format raw-in-base64-out /dev/stdout
+
+      - name: Verify the deployment
+        # The invocation above proves the events Lambda imports and posts. This
+        # checks everything it cannot see: the HubSpot properties, the feed read,
+        # the tables, the invoicing API, a rendered invoice, and what each
+        # execution role is actually allowed to do. Read-only, and a non-zero
+        # exit fails the job -- unlike `lambda invoke`, which reports a function
+        # error in its response body rather than in its exit status.
+        run: |
+          python scripts/smoke_test.py \
+            --prefix "$PROJECT_PREFIX" --region "$AWS_REGION"
+
+  catalog:
+    name: Glue catalog
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: us-east-1
+
+      - name: Deploy the catalog stack
+        # Plain CloudFormation, not SAM: no Lambda code, nothing to package.
+        # CAPABILITY_NAMED_IAM because the crawler's role is named.
+        run: |
+          aws cloudformation deploy \
+            --stack-name "$STACK_CATALOG" \
+            --template-file data-feeds/catalog/template.yaml \
+            --capabilities CAPABILITY_NAMED_IAM \
+            --no-fail-on-empty-changeset \
+            --region "$AWS_REGION" \
+            --parameter-overrides \
+              "ProjectPrefix=$PROJECT_PREFIX" \
+              "DataFeedsKmsKeyArnParameter=/$PROJECT_PREFIX/data-feeds/kms-key-arn"
+
+      - name: Repair the table schemas
+        # The crawler cannot be configured into correctness: it types account ids
+        # as bigint, which drops the leading zero on 4 of 57 buyer accounts, and
+        # it leaves LazySimpleSerDe on two feeds that quote commas inside values.
+        # Idempotent, so running it on every deploy is free -- and running it
+        # here is the only way a crawler change cannot silently revert the fix.
+        # The script uses AWS_PROFILE when set and skips it when credentials
+        # are in the environment, as they are here. Do not set
+        # AWS_PROFILE to "" to force that -- the AWS CLI reads the variable
+        # itself and then looks for a profile named "".
+        run: python3 data-feeds/catalog/fix_table_schemas.py --apply
+
+  infra:
+    name: Feed bucket infra
+    runs-on: ubuntu-latest
+    environment: production-infra
+    # Only on an explicit request. The stack changes roughly never, and every
+    # run of it is a chance to replace a bucket that cannot be rebuilt.
+    if: github.event_name == 'workflow_dispatch' && inputs.deploy_infra
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: us-east-1
+
+      - name: Create a change set
+        id: changeset
+        run: |
+          set -euo pipefail
+          NAME="ci-${GITHUB_SHA::12}-${GITHUB_RUN_ATTEMPT}"
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+          aws cloudformation create-change-set \
+            --stack-name "$STACK_INFRA" \
+            --change-set-name "$NAME" \
+            --template-body file://data-feeds/infra/template.yaml \
+            --parameters ParameterKey=S3BucketName,UsePreviousValue=true \
+                         ParameterKey=SnsTopicName,UsePreviousValue=true \
+            --capabilities CAPABILITY_IAM \
+            --region "$AWS_REGION"
+          # Waiting rather than polling by hand: a change set that fails to
+          # create because it contains no changes is the common, benign case.
+          aws cloudformation wait change-set-create-complete \
+            --stack-name "$STACK_INFRA" --change-set-name "$NAME" \
+            --region "$AWS_REGION" || true
+
+      - name: Refuse any change that would replace a resource
+        # The bucket holds 10+ years of feed history and the Marketplace
+        # subscription points at it by name. A replacement is not a deploy, it is
+        # a data loss event, so the gate is a check rather than a human reading a
+        # diff at the end of a long day.
+        run: |
+          set -euo pipefail
+          CS=(--stack-name "$STACK_INFRA"
+              --change-set-name "${{ steps.changeset.outputs.name }}"
+              --region "$AWS_REGION")
+
+          REASON=$(aws cloudformation describe-change-set "${CS[@]}" \
+            --query 'StatusReason' --output text)
+          if [ "$REASON" != "None" ] && [ -n "$REASON" ]; then
+            # The benign case: a change set that creates no changes fails to
+            # create, and says so here.
+            echo "Change set not applicable: $REASON"
+            echo "empty=true" >> "$GITHUB_ENV"
+            exit 0
+          fi
+
+          # Print the whole plan for the run log, then gate on it.
+          aws cloudformation describe-change-set "${CS[@]}" \
+            --query 'Changes[].ResourceChange.[Action,ResourceType,LogicalResourceId,Replacement]' \
+            --output table
+
+          DANGEROUS=$(aws cloudformation describe-change-set "${CS[@]}" \
+            --query "length(Changes[?ResourceChange.Replacement=='True'
+                                   || ResourceChange.Replacement=='Conditional'
+                                   || ResourceChange.Action=='Remove'])" \
+            --output text)
+          if [ "$DANGEROUS" != "0" ]; then
+            echo "Refusing to execute: $DANGEROUS resource(s) would be replaced or removed."
+            exit 1
+          fi
+
+      - name: Execute the change set
+        if: env.empty != 'true'
+        run: |
+          set -euo pipefail
+          aws cloudformation execute-change-set \
+            --stack-name "$STACK_INFRA" \
+            --change-set-name "${{ steps.changeset.outputs.name }}" \
+            --region "$AWS_REGION"
+          aws cloudformation wait stack-update-complete \
+            --stack-name "$STACK_INFRA" --region "$AWS_REGION"

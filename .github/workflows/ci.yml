@@ -1,0 +1,121 @@
+name: CI
+
+# Runs on every pull request and every push to main. Deliberately has **no AWS
+# credentials**: nothing here should be able to touch the account, so a bad
+# branch cannot deploy by accident. Deployment lives in deploy.yml, which runs
+# only after a merge and only through an approval gate.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  # The suite constructs boto3 clients at module load and must not go looking for
+  # real credentials or a config file to do it.
+  AWS_DEFAULT_REGION: us-east-1
+  AWS_ACCESS_KEY_ID: testing
+  AWS_SECRET_ACCESS_KEY: testing
+  AWS_SESSION_TOKEN: testing
+  AWS_EC2_METADATA_DISABLED: "true"
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          # Matches the runtime both templates declare. A mismatch would let a
+          # 3.13-only syntax error through, or flag one that does not exist.
+          python-version: "3.13"
+          cache: pip
+
+      - run: pip install -r requirements-dev.txt
+
+      - name: Unit tests
+        run: pytest
+
+  build:
+    # Catches what the tests cannot: a template that does not parse, and a
+    # package that would ship without its dependencies.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - uses: aws-actions/setup-sam@v2
+        with:
+          use-installer: true
+
+      - name: Lint every template
+        # cfn-lint rather than `sam validate`, which resolves credentials before
+        # it will look at a file. The two plain-CloudFormation templates are not
+        # SAM at all, so one linter covers all four.
+        run: |
+          pip install cfn-lint
+          cfn-lint template.yaml \
+            data-feeds/consumer/template.yaml \
+            data-feeds/infra/template.yaml \
+            data-feeds/catalog/template.yaml
+
+      - name: Build the events stack
+        # No --use-container: every dependency here is pure Python (slack_sdk,
+        # boto3), and the runner already has 3.13, so the container only costs
+        # time. That is not true locally, where there is no local 3.13 at all.
+        run: sam build
+
+      - name: Build the data feeds consumer
+        # -t and --build-dir are explicit because `cd data-feeds/consumer &&
+        # sam build` has been observed writing into the repo-root .aws-sam/build,
+        # replacing the events stack's artifact with this function's.
+        run: |
+          sam build \
+            -t data-feeds/consumer/template.yaml \
+            --build-dir data-feeds/consumer/.aws-sam/build
+
+      - name: Check both packages carry their dependencies
+        # `sam deploy` will happily ship an unbuilt package: with no build
+        # directory it zips CodeUri straight from source, dependencies and all
+        # missing, and still prints "Successfully created/updated stack". That
+        # shipped a slack_sdk-less events Lambda once. Fail here instead.
+        run: |
+          set -euo pipefail
+          test -d .aws-sam/build/MarketplaceLambda/slack_sdk
+          # The scheduled sweep is a second entry point on the same CodeUri and
+          # posts to Slack too, so it needs the same check. Its own failure mode
+          # is quieter than the handler's: nothing invokes it interactively, so an
+          # unbuilt package would just stop reporting stalled change sets.
+          test -d .aws-sam/build/ChangeSetSweepLambda/slack_sdk
+          test -f .aws-sam/build/ChangeSetSweepLambda/sweep.py
+          D=data-feeds/consumer/.aws-sam/build/DataFeedDeliveryHandler
+          test -d "$D/slack_sdk"
+          # The `invoicing` client only exists from botocore 1.35.71. Without the
+          # model the VAT PDFs silently stop attaching.
+          test -d "$D/botocore/data/invoicing"
+          # The month-end pack is a second entry point on the consumer's CodeUri.
+          # It needs both the same way, and fails the same quiet way the sweep
+          # does: nothing invokes it interactively, so an unbuilt package would
+          # simply stop producing the accountant's pack on the 5th.
+          M=data-feeds/consumer/.aws-sam/build/MonthEndPackLambda
+          test -d "$M/slack_sdk"
+          test -d "$M/botocore/data/invoicing"
+          test -f "$M/month_end.py"
+
+      - name: Check the shared layer carries all four modules
+        # Both stacks build their own layer from the same shared/python. `sam
+        # build` does not build a layer without a BuildMethod -- it rewrites
+        # ContentUri and zips the directory at package time -- so the check is
+        # against the source, which is what gets zipped.
+        run: |
+          set -euo pipefail
+          for module in feeds lookups formatting event_cards; do
+            test -f "shared/python/$module.py"
+          done

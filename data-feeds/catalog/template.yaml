@@ -1,0 +1,192 @@
+AWSTemplateFormatVersion: 2010-09-09
+Description: >
+  Glue + Athena catalog for AWS Marketplace Data Feeds. Creates a Glue database,
+  a quoted-CSV classifier, a Glue crawler that reads the Marketplace data feeds
+  bucket and produces one all-string external table per feed prefix, plus an
+  Athena workgroup with a private results bucket. Crawler runs daily
+  (cron: 07:00 UTC, after AddressFeed's ~05:56 landing) and on demand.
+
+Parameters:
+  ProjectPrefix:
+    Type: String
+    Default: perfsys-aws-seller-marketplace
+    Description: A prefix used to name all resources for easy identification.
+
+  DataFeedsBucketName:
+    Type: String
+    Default: perfsys-aws-seller-marketplace-commerce-analytics-customer-data
+    Description: Name of the AWS Marketplace data feeds S3 bucket (managed by Stack 1).
+
+  DataFeedsKmsKeyArnParameter:
+    # Named *Parameter rather than reusing the old String parameter's name on
+    # purpose: an existing stack reuses a parameter's stored value on update and
+    # ignores the default, so the old name would hand CloudFormation an ARN to
+    # look up as an SSM parameter name and fail the deploy.
+    Type: AWS::SSM::Parameter::Value<String>
+    Default: /perfsys-aws-seller-marketplace/data-feeds/kms-key-arn
+    Description: >
+      SSM parameter holding the ARN of the KMS key that encrypts the data feeds
+      bucket. Written by scripts/configure.py.
+
+Resources:
+
+  # AWS documents every data feed CSV as RFC 4180, "fields are escaped by double
+  # quotation marks". Left to itself the crawler disagrees: it sets
+  # `areColumnsQuoted=false` on all 13 tables and emits LazySimpleSerDe with
+  # field.delim="," and nothing else. LazySimpleSerDe has no concept of a quote,
+  # so wherever AWS actually used one, two things break — the value keeps its
+  # literal quotes (`"US"`, length 4, so an address_id join matches nothing and
+  # reports success), and the row splits on commas *inside* the quoted field.
+  # Measured on the largest partition of each feed: AddressFeed shifts 4 of 101
+  # rows, AgreementTermFeed 64 of 322, and AgreementFeed keeps literal quotes on
+  # 53 fields. No SQL-side trim or replace repairs that; the damage is done
+  # during parsing.
+  #
+  # Deliberately no CustomDatatypeConfigured, so every column lands as `string`.
+  # Type inference is not a feature we are giving up here — it is currently
+  # producing wrong data. The crawler types aws_account_id as `bigint`, and 4 of
+  # our 57 buyer account ids begin with a zero, so Athena returns 11-digit
+  # numbers that neither paste nor join (012345678901 -> 12345678901). It does
+  # the same to line_item_id, customer_bill_id and customer_id. Money columns
+  # therefore need an explicit CAST in SQL, which is a fair price for every
+  # identifier surviving intact and every column matching, byte for byte, what
+  # `csv.DictReader` hands the Lambdas.
+  #
+  # OpenCSVSerde cannot express `array` or `struct`, but nothing is lost: those
+  # two inferred types never worked. license_ids came back as a one-element array
+  # holding the raw text `"[""arn:aws:...""]"`, and term_configuration.selectorValue
+  # held the fragment `"{""selectorValue"":""P1M""` — truncated at the comma
+  # inside its own JSON. Plain strings are strictly more honest.
+  DataFeedsCsvClassifier:
+    Type: AWS::Glue::Classifier
+    Properties:
+      CsvClassifier:
+        Name: !Sub '${ProjectPrefix}-data-feeds-quoted-csv'
+        Delimiter: ','
+        QuoteSymbol: '"'
+        ContainsHeader: PRESENT
+        AllowSingleColumn: false
+
+  GlueDatabase:
+    Type: AWS::Glue::Database
+    Properties:
+      CatalogId: !Ref AWS::AccountId
+      DatabaseInput:
+        Name: marketplace_data_feeds
+        Description: AWS Marketplace seller data feeds, schema-on-read over the Marketplace-managed bucket.
+
+  AthenaResultsBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub '${ProjectPrefix}-athena-results'
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpireResults
+            Status: Enabled
+            ExpirationInDays: 7
+
+  AthenaWorkGroup:
+    Type: AWS::Athena::WorkGroup
+    Properties:
+      Name: marketplace-data-feeds
+      Description: Workgroup for querying Marketplace seller data feeds.
+      State: ENABLED
+      WorkGroupConfiguration:
+        EnforceWorkGroupConfiguration: true
+        PublishCloudWatchMetricsEnabled: true
+        ResultConfiguration:
+          OutputLocation: !Sub 's3://${AthenaResultsBucket}/results/'
+
+  GlueCrawlerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${ProjectPrefix}-data-feeds-crawler-role'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: glue.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSGlueServiceRole
+      Policies:
+        - PolicyName: ReadDataFeedsBucket
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:ListBucket
+                Resource:
+                  - !Sub 'arn:aws:s3:::${DataFeedsBucketName}'
+                  - !Sub 'arn:aws:s3:::${DataFeedsBucketName}/*'
+              - Effect: Allow
+                Action:
+                  - kms:Decrypt
+                  - kms:DescribeKey
+                  - kms:GenerateDataKey
+                Resource: !Ref DataFeedsKmsKeyArnParameter
+
+  # One crawler over every feed. Note the classifier only actually takes effect
+  # on AddressFeed: Glue claims a file with a CSV classifier only when quoting is
+  # pervasive, and AWS quotes just the fields that need it (AddressFeed 98.6% of
+  # fields, AgreementTermFeed 8.8%, AgreementFeed 1.5%, the other ten 0%). The
+  # rest keep LazySimpleSerDe, which is correct for the ten that quote nothing
+  # and wrong for the two that quote a little. `fix_table_schemas.py` repairs
+  # those two and forces all-string columns everywhere; it has to run after any
+  # crawl that creates a table.
+  #
+  # MergeNewColumns + DeleteBehavior LOG is what lets those manual edits survive
+  # a later crawl: new columns are added, existing ones are not overwritten.
+  # Runs at 07:00 UTC rather than 06:00 because AddressFeed lands ~05:56, leaving
+  # a 06:00 crawl only four minutes of margin.
+  DataFeedsCrawler:
+    Type: AWS::Glue::Crawler
+    Properties:
+      Name: !Sub '${ProjectPrefix}-data-feeds-crawler'
+      Role: !GetAtt GlueCrawlerRole.Arn
+      DatabaseName: !Ref GlueDatabase
+      Classifiers:
+        - !Ref DataFeedsCsvClassifier
+      Targets:
+        S3Targets:
+          - Path: !Sub 's3://${DataFeedsBucketName}/'
+            Exclusions:
+              - 'subscription-s3-validation'
+      Schedule:
+        ScheduleExpression: 'cron(0 7 * * ? *)'
+      SchemaChangePolicy:
+        UpdateBehavior: UPDATE_IN_DATABASE
+        DeleteBehavior: LOG
+      RecrawlPolicy:
+        RecrawlBehavior: CRAWL_EVERYTHING
+      Configuration: |
+        {
+          "Version": 1.0,
+          "CrawlerOutput": {
+            "Partitions": { "AddOrUpdateBehavior": "InheritFromTable" },
+            "Tables": { "AddOrUpdateBehavior": "MergeNewColumns" }
+          }
+        }
+
+Outputs:
+  GlueDatabaseName:
+    Description: Glue database holding the data feed tables.
+    Value: !Ref GlueDatabase
+  AthenaWorkGroupName:
+    Description: Athena workgroup for querying data feeds.
+    Value: !Ref AthenaWorkGroup
+  CrawlerName:
+    Description: Glue crawler that builds every data feed table with quote-aware parsing.
+    Value: !Ref DataFeedsCrawler
+  AthenaResultsBucketName:
+    Description: S3 bucket holding Athena query results (7-day expiry).
+    Value: !Ref AthenaResultsBucket

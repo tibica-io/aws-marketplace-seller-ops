@@ -1,0 +1,56 @@
+# Deployment configuration. Copy to config.toml (gitignored), fill it in, then:
+#
+#   python scripts/configure.py push --profile <aws-profile>
+#
+# That writes it to SSM Parameter Store, where CloudFormation and the Lambdas
+# read it. Nothing here is a secret — the Slack and HubSpot tokens go to Secrets
+# Manager by hand, see docs/setup.md. `configure.py pull` rebuilds this file from
+# what is deployed, so config.toml never has to be the only copy.
+
+# Must match the ProjectPrefix the stacks are deployed with: every parameter and
+# secret name starts with it.
+project_prefix = "perfsys-aws-seller-marketplace"
+region = "us-east-1"
+
+[data_feeds]
+# Resolved by CloudFormation at deploy time. Both come from the infra stack, or
+# from wherever your Seller Data Feeds bucket was set up.
+kms_key_arn = "arn:aws:kms:us-east-1:123456789012:key/00000000-0000-0000-0000-000000000000"
+topic_arn = "arn:aws:sns:us-east-1:123456789012:example-data-feeds-topic"
+
+[slack]
+# Channel id, not name: right-click the channel → View channel details.
+channel = "C0123456789"
+username = "AWS Marketplace"
+icon_emoji = ":shopping_trolley:"
+# Prefixed to genuine faults only (feed FAILED, change set FAILED).
+alert_mention = "<!here>"
+# Who forwards VAT invoices to accounting, e.g. "<@U0123456789>". Empty attaches
+# the PDF without mentioning anyone.
+vat_mention = ""
+
+[hubspot]
+# Company record link prefix, carrying your portal id and region. Empty mentions
+# HubSpot without linking. The token itself goes to Secrets Manager; without it
+# the CRM sync is off and everything else works.
+company_url_prefix = ""
+# Domains that must never become a customer company: your own, and any that
+# identify nobody. Free-mail providers are excluded in code.
+skip_domains = ["example.com", "amazon.com"]
+
+[invoice]
+# The issuer printed on the invoices raised to AWS for each payout. Empty raises
+# no invoices at all.
+supplier = [
+  "Example OÜ (00000000)",
+  "Street 1, 10111 Tallinn, Estonia",
+  "VAT number: EE000000000",
+]
+# Who signs the invoice, printed beside the signature rule. Empty leaves the
+# rule bare.
+signatory = ""
+# Optional payment block at the head of each invoice.
+bank_details = []
+number_prefix = "AWS"
+# A fraction. Zero is correct for a payout invoiced at the gross; see CLAUDE.md.
+vat_rate = 0

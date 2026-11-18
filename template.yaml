@@ -1,0 +1,340 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  SAM stack for processing AWS Marketplace seller events. An EventBridge rule
+  routes marketplace events to a Lambda and a CloudWatch Log Group, and the
+  Lambda formats selected events into Slack notifications.
+
+Parameters:
+  ProjectPrefix:
+    Type: String
+    Default: perfsys-aws-seller-marketplace
+    Description: A prefix used to name all resources for easy identification.
+
+  # Everything an operator configures lives outside this template: the tokens in
+  # Secrets Manager, the rest as one JSON document in SSM written by
+  # scripts/configure.py. See shared/python/settings.py and docs/setup.md.
+
+  DataFeedsBucket:
+    Type: String
+    Description: >
+      Data feeds bucket, read to turn product codes and account ids in events
+      into names. Events still post if it is unreachable, just with raw ids.
+    Default: perfsys-aws-seller-marketplace-commerce-analytics-customer-data
+
+  DataFeedsKmsKeyArnParameter:
+    # Named *Parameter rather than reusing the old String parameter's name on
+    # purpose: an existing stack reuses a parameter's stored value on update and
+    # ignores the default, so the old name would hand CloudFormation an ARN to
+    # look up as an SSM parameter name and fail the deploy.
+    Type: AWS::SSM::Parameter::Value<String>
+    Description: >
+      SSM parameter holding the ARN of the KMS key encrypting the data feeds
+      bucket. Written by scripts/configure.py; resolved at deploy time.
+    Default: /perfsys-aws-seller-marketplace/data-feeds/kms-key-arn
+
+Resources:
+
+  # Same source as the consumer stack's layer (shared/python/), built separately so
+  # the two stacks stay independent of each other's deploy order.
+  SharedLookupsLayer:
+    Type: AWS::Serverless::LayerVersion
+    DeletionPolicy: Delete
+    Properties:
+      LayerName: !Sub '${ProjectPrefix}-events-shared-lookups-feeds'
+      Description: Data feed readers and id-to-name lookups shared with the data feeds consumer.
+      ContentUri: shared/
+      CompatibleRuntimes:
+        - python3.13
+      RetentionPolicy: Delete
+
+  EventLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/events/${ProjectPrefix}-events'
+      RetentionInDays: 30
+
+  # Where a posted card's Slack timestamp is remembered, so the data feeds
+  # consumer can thread a customer identification under the subscription card
+  # that showed a bare account id ~17 h earlier.
+  #
+  # Owned here because this stack writes it; the consumer only reads. The two
+  # stacks reference it by *name convention*, not !ImportValue, so neither has to
+  # be deployed before the other — the same reasoning as the duplicated layer.
+  # A missing table degrades to an unthreaded card, never to a lost message.
+  #
+  # Unlike the watermark table this one HAS a TTL, and the inversion is
+  # deliberate. An expired watermark is indistinguishable from a never-seen feed
+  # and would silently swallow a day of records, so it must never expire. An
+  # expired card pointer just means "post it unthreaded", which is a safe
+  # default — and a thread hung off a months-old message helps nobody. 30 days is
+  # far beyond the ~17 h it needs to survive.
+  EventCardTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub '${ProjectPrefix}-event-cards'
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: account_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: account_id
+          KeyType: HASH
+      TimeToLiveSpecification:
+        AttributeName: expires_at
+        Enabled: true
+
+  # A change set is announced twice — submitted, then succeeded or failed ~20 s
+  # later — and the two events share only an id. This remembers the submission
+  # card's Slack `ts` against that id so the outcome replies to it, which is the
+  # difference between one item per product edit and two unrelated cards.
+  #
+  # It also records that a stalled change set has already been warned about, so
+  # the sweep says it once rather than four times an hour for as long as the stall
+  # lasts.
+  #
+  # TTL for the same reason as the event card table: an expired pointer degrades
+  # to an unthreaded card, which is safe. 7 days is far beyond the ~20 s it
+  # normally needs, and covers a change set that never resolves at all.
+  ChangeSetTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub '${ProjectPrefix}-change-sets'
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: change_set_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: change_set_id
+          KeyType: HASH
+      TimeToLiveSpecification:
+        AttributeName: expires_at
+        Enabled: true
+
+  MarketplaceLambda:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub '${ProjectPrefix}-events-handler'
+      CodeUri: src/
+      Handler: handler.handler
+      Runtime: python3.13
+      Architectures:
+        - arm64
+      # Reads the small dimension feeds to name products, customers and offers.
+      Timeout: 60
+      MemorySize: 512
+      Layers:
+        - !Ref SharedLookupsLayer
+      Environment:
+        Variables:
+          CONFIG_PARAMETER: !Sub '/${ProjectPrefix}/config'
+          SLACK_TOKEN_SECRET: !Sub '${ProjectPrefix}/slack-token'
+          DATA_FEEDS_BUCKET: !Ref DataFeedsBucket
+          EVENT_CARD_TABLE: !Ref EventCardTable
+          CHANGE_SET_TABLE: !Ref ChangeSetTable
+          # Not on the sweep function: a stalled change set is our own product
+          # edit and names no customer, so it has nothing to tell the CRM.
+          HUBSPOT_TOKEN_SECRET: !Sub '${ProjectPrefix}/hubspot-token'
+      Policies:
+        - AWSLambdaBasicExecutionRole
+        - Statement:
+            - Effect: Allow
+              Action:
+                - ssm:GetParameter
+              Resource: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ProjectPrefix}/config'
+            # The trailing wildcard matches the six random characters Secrets
+            # Manager appends to every secret ARN.
+            - Effect: Allow
+              Action:
+                - secretsmanager:GetSecretValue
+              Resource:
+                - !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${ProjectPrefix}/slack-token-*'
+                - !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${ProjectPrefix}/hubspot-token-*'
+            - Effect: Allow
+              Action:
+                - dynamodb:PutItem
+              Resource: !GetAtt EventCardTable.Arn
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:UpdateItem
+              Resource: !GetAtt ChangeSetTable.Arn
+            # A change set outcome event carries an id, a name and a failure code
+            # and nothing else — no product, and no reason for the failure. Read
+            # only: this names the listing that changed and lists the errors.
+            - Effect: Allow
+              Action:
+                - aws-marketplace:DescribeChangeSet
+              Resource: '*'
+            - Effect: Allow
+              Action:
+                - s3:GetObject
+              Resource: !Sub 'arn:aws:s3:::${DataFeedsBucket}/*'
+            - Effect: Allow
+              Action:
+                - s3:ListBucket
+              Resource: !Sub 'arn:aws:s3:::${DataFeedsBucket}'
+            - Effect: Allow
+              Action:
+                - kms:Decrypt
+              Resource: !Ref DataFeedsKmsKeyArnParameter
+
+  # The only card in this stack that answers no event, because the thing it
+  # reports is the absence of one. A change set that stops in PREPARING emits no
+  # success, no failure and no timeout — three of six product edits on 2026-09-16
+  # ended that way and were still preparing five hours later, with nothing in the
+  # channel to say so. Polling is the only mechanism AWS leaves available.
+  ChangeSetSweepLambda:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub '${ProjectPrefix}-change-set-sweep'
+      CodeUri: src/
+      Handler: sweep.handler_entry
+      Runtime: python3.13
+      Architectures:
+        - arm64
+      Timeout: 60
+      MemorySize: 512
+      Layers:
+        - !Ref SharedLookupsLayer
+      Environment:
+        Variables:
+          CONFIG_PARAMETER: !Sub '/${ProjectPrefix}/config'
+          SLACK_TOKEN_SECRET: !Sub '${ProjectPrefix}/slack-token'
+          DATA_FEEDS_BUCKET: !Ref DataFeedsBucket
+          EVENT_CARD_TABLE: !Ref EventCardTable
+          CHANGE_SET_TABLE: !Ref ChangeSetTable
+      Events:
+        # Four times an hour against a 30-minute stall threshold, so a stuck edit
+        # surfaces well inside the working session that submitted it.
+        Schedule:
+          Type: Schedule
+          Properties:
+            Name: !Sub '${ProjectPrefix}-change-set-sweep-schedule'
+            Description: Looks for change sets that stalled in PREPARING, which AWS never reports.
+            Schedule: rate(15 minutes)
+      Policies:
+        - AWSLambdaBasicExecutionRole
+        - Statement:
+            - Effect: Allow
+              Action:
+                - ssm:GetParameter
+              Resource: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ProjectPrefix}/config'
+            # The trailing wildcard matches the six random characters Secrets
+            # Manager appends to every secret ARN.
+            - Effect: Allow
+              Action:
+                - secretsmanager:GetSecretValue
+              Resource:
+                - !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${ProjectPrefix}/slack-token-*'
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:UpdateItem
+              Resource: !GetAtt ChangeSetTable.Arn
+            - Effect: Allow
+              Action:
+                - aws-marketplace:ListChangeSets
+                - aws-marketplace:DescribeChangeSet
+              Resource: '*'
+            - Effect: Allow
+              Action:
+                - s3:GetObject
+              Resource: !Sub 'arn:aws:s3:::${DataFeedsBucket}/*'
+            - Effect: Allow
+              Action:
+                - s3:ListBucket
+              Resource: !Sub 'arn:aws:s3:::${DataFeedsBucket}'
+            - Effect: Allow
+              Action:
+                - kms:Decrypt
+              Resource: !Ref DataFeedsKmsKeyArnParameter
+
+  LambdaPermissionBusiness:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !GetAtt MarketplaceLambda.Arn
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt MarketplaceBusinessEventRule.Arn
+
+  LambdaPermissionCloudTrailWrite:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !GetAtt MarketplaceLambda.Arn
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt MarketplaceCloudTrailWriteRule.Arn
+
+  MarketplaceBusinessEventRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: !Sub '${ProjectPrefix}-business-events-rule'
+      Description: Marketplace business events (agreements, licenses, change sets). Drops all CloudTrail API calls.
+      EventBusName: default
+      EventPattern:
+        source:
+          - aws.metering-marketplace
+          - aws.vendor-insights
+          - aws.entitlement-marketplace
+          - aws.discovery-marketplace
+          - aws.deployment-marketplace
+          - aws.marketplace-commerce-analytics
+          - aws.agreement-marketplace
+          - aws.marketplacecatalog
+        detail-type:
+          - anything-but: ["AWS API Call via CloudTrail"]
+      State: ENABLED
+      Targets:
+        - Id: LambdaTarget
+          Arn: !GetAtt MarketplaceLambda.Arn
+        - Id: LogGroupTarget
+          Arn: !GetAtt EventLogGroup.Arn
+
+  MarketplaceCloudTrailWriteRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: !Sub '${ProjectPrefix}-cloudtrail-write-rule'
+      Description: Marketplace CloudTrail API calls where readOnly=false (StartChangeSet, CreateAgreementRequest, etc).
+      EventBusName: default
+      EventPattern:
+        source:
+          - aws.metering-marketplace
+          - aws.vendor-insights
+          - aws.entitlement-marketplace
+          - aws.discovery-marketplace
+          - aws.deployment-marketplace
+          - aws.marketplace-commerce-analytics
+          - aws.agreement-marketplace
+          - aws.marketplacecatalog
+        detail-type:
+          - 'AWS API Call via CloudTrail'
+        detail:
+          readOnly:
+            - false
+          # ResolveCustomer is our own runtime resolving a buyer token, not a
+          # seller action. It arrives in bursts — 21 in 24 h on 2026-08-16 — and
+          # was the most frequent message in the channel.
+          eventName:
+            - anything-but:
+                - ResolveCustomer
+      State: ENABLED
+      Targets:
+        - Id: LambdaTarget
+          Arn: !GetAtt MarketplaceLambda.Arn
+        - Id: LogGroupTarget
+          Arn: !GetAtt EventLogGroup.Arn
+
+Outputs:
+  LambdaFunctionArn:
+    Description: ARN of the Lambda function
+    Value: !GetAtt MarketplaceLambda.Arn
+  BusinessEventRuleName:
+    Description: Name of the business events EventBridge rule
+    Value: !Ref MarketplaceBusinessEventRule
+  CloudTrailWriteRuleName:
+    Description: Name of the CloudTrail write EventBridge rule
+    Value: !Ref MarketplaceCloudTrailWriteRule
+  ChangeSetSweepFunctionArn:
+    Description: ARN of the scheduled change set stall sweep
+    Value: !GetAtt ChangeSetSweepLambda.Arn

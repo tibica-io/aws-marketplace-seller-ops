@@ -1,0 +1,9 @@
+version = 0.1
+
+[default.deploy.parameters]
+stack_name = "perfsys-aws-seller-marketplace"
+region = "us-east-1"
+profile = "perfsys"
+capabilities = "CAPABILITY_IAM"
+resolve_s3 = true
+confirm_changeset = true
