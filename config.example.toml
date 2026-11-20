@@ -51,6 +51,16 @@ supplier = [
 signatory = ""
 # Optional payment block at the head of each invoice.
 bank_details = []
-number_prefix = "AWS"
-# A fraction. Zero is correct for a payout invoiced at the gross; see CLAUDE.md.
+# VAT on the supply to AWS. Zero leaves the invoice zero-rated with the Article
+# 9a deemed-supply note, which is where every environment starts: whether your
+# supply to AWS is taxable is a determination for your accountant, and AWS deals
+# with an EU seller through a local establishment that may carry a local VAT
+# number. A fraction: 0.24 is 24%.
 vat_rate = 0
+# Where a non-zero rate sits. True means the rate is already inside the sale
+# amount, so a 1,200.00 sale invoices 967.74 plus 232.26 of VAT and the total
+# stays 1,200.00. False adds it on top, making the total 1,488.00 — which AWS
+# will not pay, because it settles the sale less its fee and nothing more, so
+# the settlement block on the invoice stops reconciling to the bank.
+vat_inclusive = false
+number_prefix = "AWS"
