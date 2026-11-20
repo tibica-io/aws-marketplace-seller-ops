@@ -1,5 +1,8 @@
 """Settings resolution: environment first, then the SSM document, then the default."""
 
+import pathlib
+import tomllib
+
 from botocore.exceptions import ClientError
 
 import sales_invoice
@@ -116,3 +119,17 @@ def test_a_required_setting_raises_at_import_rather_than_at_the_first_card():
         raise AssertionError("an empty required setting must raise")
 
     assert settings.require("SLACK_CHANNEL", "C0REAL") == "C0REAL"
+
+
+def test_the_example_configuration_parses():
+    """`docs/setup.md` says to copy this file, so a broken one blocks setup.
+
+    A duplicate key is the way it breaks: `tomllib` rejects one outright, so
+    `configure.py push` fails before writing anything, and nothing else in the
+    suite reads this file. Adding a setting next to an existing one that was
+    already further down the section is exactly how it happened.
+    """
+    path = pathlib.Path(__file__).resolve().parents[1] / "config.example.toml"
+    document = tomllib.loads(path.read_text())
+    assert "vat_rate" in document["invoice"]
+    assert "vat_inclusive" in document["invoice"]

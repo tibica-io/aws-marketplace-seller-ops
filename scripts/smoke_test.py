@@ -416,9 +416,14 @@ def check_invoice_rendering(ctx, report):
         )
         return
 
+    # Through `vat_amounts` rather than as three hand-written numbers, so this
+    # renders under the treatment the environment is actually configured for and
+    # a hand-written fixture cannot drift from what `invoice_from` builds.
+    taxable, vat, total = sales_invoice.vat_amounts(100.0)
     invoice = {
         "number": "SMOKE-00000000-0000", "date": "2026-01-01", "currency": "USD",
-        "gross": 100.0, "fee": 3.0, "fee_vat": 0.72, "net": 96.28, "vat": 0.0,
+        "gross": 100.0, "fee": 3.0, "fee_vat": 0.72, "net": 96.28,
+        "taxable": taxable, "vat": vat, "total": total,
         "broker": "AWS_EUROPE", "reference": "SMOKETEST", "bank_trace": "",
         "fee_invoice": "", "sale_invoice": "", "agreement": "", "account": "",
         "period_start": "", "period_end": "",
@@ -429,7 +434,12 @@ def check_invoice_rendering(ctx, report):
         report.record(FAIL, "invoice rendering", f"render failed: {error}")
         return
     signed = "signed" if sales_invoice.SIGNATORY else "unsigned — invoice.signatory is empty"
-    report.record(PASS, "invoice rendering", f"{len(document):,} byte PDF, {signed}")
+    rate = sales_invoice.VAT_RATE
+    treatment = "zero-rated"
+    if rate:
+        inside = "included in" if sales_invoice.VAT_INCLUSIVE else "added to"
+        treatment = f"VAT {rate * 100:.0f}% {inside} the sale"
+    report.record(PASS, "invoice rendering", f"{len(document):,} byte PDF, {signed}, {treatment}")
 
 
 # Each function's role, and what its code actually does, as (action, resource)

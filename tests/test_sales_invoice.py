@@ -192,19 +192,69 @@ class TestWhichLineNamesTheSale:
 
 
 class TestVatTreatment:
-    """The invoice total is the gross sale, and carries no VAT of ours.
+    """No VAT of ours until an operator configures one, and then in two forms.
 
-    The accountant's worked example is `1155.36 + 36.00 + 8.64 = 1200.00`, so the
-    8.64 is AWS's tax on AWS's fee — it arrives as a purchase invoice and is
-    deductible there. Adding 24% on top would make the total 1,488.00.
+    The payout's `8.64` is AWS's tax on AWS's fee — it arrives as a purchase
+    invoice and is deductible there, so it is never ours to charge on. Whether we
+    charge VAT on the supply to AWS is a determination the configuration carries;
+    see the module note for why inclusive is the form that reconciles.
     """
 
     def test_no_vat_is_added_to_the_gross(self):
-        assert one()["vat"] == 0
+        invoice = one()
+        assert invoice["vat"] == 0
+        assert invoice["taxable"] == invoice["total"] == invoice["gross"]
 
     def test_the_rate_can_be_overridden_without_a_code_change(self, monkeypatch):
         monkeypatch.setattr(sales_invoice, "VAT_RATE", 0.24)
         assert one()["vat"] == 288.00
+
+    def test_an_inclusive_rate_leaves_the_total_at_the_gross(self, monkeypatch):
+        """1,200.00 at 24% is 967.74 + 232.26, and the three still add up."""
+        monkeypatch.setattr(sales_invoice, "VAT_RATE", 0.24)
+        monkeypatch.setattr(sales_invoice, "VAT_INCLUSIVE", True)
+        invoice = one()
+        assert invoice["taxable"] == 967.74
+        assert invoice["vat"] == 232.26
+        assert invoice["total"] == invoice["gross"] == 1200.00
+        assert invoice["taxable"] + invoice["vat"] == invoice["total"]
+
+    def test_an_inclusive_rate_keeps_the_settlement_reconciling(self, monkeypatch):
+        """The whole argument for inclusive: the bank line still comes out.
+
+        Charged on top, the total exceeds what AWS disbursed and the settlement
+        block stops tying to the statement — which is this document's only job.
+        """
+        monkeypatch.setattr(sales_invoice, "VAT_RATE", 0.24)
+        monkeypatch.setattr(sales_invoice, "VAT_INCLUSIVE", True)
+        invoice = one()
+        assert invoice["total"] - invoice["fee"] - invoice["fee_vat"] == invoice["net"]
+
+    def test_an_exclusive_rate_does_not(self, monkeypatch):
+        monkeypatch.setattr(sales_invoice, "VAT_RATE", 0.24)
+        monkeypatch.setattr(sales_invoice, "VAT_INCLUSIVE", False)
+        invoice = one()
+        assert invoice["taxable"] == 1200.00
+        assert invoice["total"] == 1488.00
+        assert invoice["total"] - invoice["fee"] - invoice["fee_vat"] != invoice["net"]
+
+    def test_a_charged_eu_note_names_the_establishment_and_where_the_vat_sits(self):
+        note = sales_invoice.vat_note("AWS_EUROPE", 0.24, inclusive=True)
+        assert "EE102528066" in note
+        assert "VAT inclusive" in note
+        assert "Article 9a" not in note
+
+    def test_the_customer_is_the_establishment_that_has_the_vat_number(self):
+        """Luxembourg led this block while an Estonian number sat underneath it.
+
+        Reversed, because the name position is a claim about who was supplied and
+        EE102528066 is the only registration AWS states anywhere on its own
+        invoices to us.
+        """
+        block = sales_invoice.CUSTOMERS["AWS_EUROPE"]
+        assert block[0] == "Amazon Web Services EMEA SARL Eesti filiaal"
+        assert any("EE102528066" in line for line in block)
+        assert any("Luxembourg" in line for line in block[1:])
 
     def test_the_eu_entity_gets_the_deemed_supply_note(self):
         invoice = one()

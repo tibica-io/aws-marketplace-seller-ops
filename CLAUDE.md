@@ -1081,12 +1081,49 @@ the reconciliation to what the bank received.
    Settles listing fee invoice EUINEE26-00000 by netting.
 ```
 
-**These invoices carry no VAT of ours, and the accountant's own arithmetic is what proves
-it.** His worked example is `1155.36 + 36.00 + 8.64 = 1200.00` — the total *is* the gross
-sale, so the 8.64 is AWS's tax on AWS's fee, which reaches us as a purchase invoice and is
-deductible there. Adding 24% on top would make the total 1,488.00 and reconcile with nothing.
-`invoice.vat_rate` exists to change that without a code change if it is ever ruled otherwise,
-and defaults to `0`.
+**Whether these invoices carry VAT of ours is a determination, and the first reading of it
+was wrong.** This page used to argue it from arithmetic: the accountant's worked example
+`1155.36 + 36.00 + 8.64 = 1200.00` shows the total *is* the gross sale, so the 8.64 is AWS's
+tax on AWS's fee and nothing of ours is due. That is sound about the **reconciliation** and
+silent about the **supply**, which is a different question, and the invoice answered it badly.
+
+On **2026-11-20** the accountant read the document and said so: it names a customer with an
+Estonian VAT number and charges 0%, justified by an Article 9a note that explains who supplies
+the *end buyer*. Article 9a says nothing about our supply to AWS, so the two halves
+contradicted each other. His own reasoning — "you deduct VAT on their invoices, so charge it on
+yours" — does not follow, because those are two supplies running in opposite directions and the
+fee's input VAT stands on the branch's invoice to us regardless. The half that bites is that we
+printed `EE102528066` on our own document and then charged nothing.
+
+**The reverse-charge alternative is not draftable, and AWS's own paperwork is what settles
+it.** Re-addressing the invoice to the Luxembourg entity under Article 44 was the other
+consistent position. Fee invoice `EUINEE26-85580`, fetched through `invoicing:GetInvoicePDF`,
+shows `EE102528066` on all three pages and **no Luxembourg VAT number anywhere** — there is no
+number to cite — while charging us 24% Estonian VAT. AWS deals with an Estonian seller through
+its Estonian fixed establishment, so a domestic supply at 24% is what the documents support.
+
+| | Was | Is now |
+| :--- | :--- | :--- |
+| Customer block | AWS's issuer footer copied verbatim: Luxembourg in the name position, `EE102528066` four lines below | the Eesti filiaal leads, with the SARL beneath it as the parent |
+| Rate | `invoice.vat_rate`, default `0` | unchanged, still `0` by default |
+| Where the VAT sits | on top of the gross, the only form implemented | `invoice.vat_inclusive` picks, default off |
+| Invoice model | `gross` plus a `vat` added at three call sites | `taxable`, `vat`, `total` computed once by `vat_amounts()` |
+| Line item | the gross | the **taxable** amount, so the column adds up |
+| Charged note | "as set by InvoiceVatRate… confirm the treatment before issuing" | names the establishment, the VAT number, and whether VAT is inside or on top |
+
+**Inclusive is the form that works, and the settlement block is why.** AWS pays the gross less
+its fee and has no mechanism to settle VAT added afterwards. Charged on top, a 1,200.00 sale
+invoices 1,488.00 against 1,155.36 received and the reconciliation below the totals stops tying
+to the bank — which is this document's only job. Charged inside, the sale is 967.74 plus 232.26,
+the total stays 1,200.00, and the settlement is untouched.
+`test_an_inclusive_rate_keeps_the_settlement_reconciling` and the `_does_not` beside it hold
+exactly that distinction.
+
+**Both settings default to off, so nothing moved.** A zero rate renders the same line, the same
+total and the same Article 9a note as before — verified against the rendered PDF. The ruling is
+the accountant's, and until it lands the only change in the channel and the pack is the customer
+block. **The seven October 2026 invoices and every earlier month went out at 0% and under the
+old customer block**, so a 24% ruling means reissuing them.
 
 **The payout is the trigger because it is the only independent check.** Both sides of the pair
 are known earlier — **28 of 30 sales carry gross, fee and fee VAT at the `INVOICED` stage**,
