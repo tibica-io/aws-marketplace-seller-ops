@@ -322,6 +322,27 @@ class TestRenderedDocument:
     def test_it_names_the_fee_invoice_it_settles(self):
         assert b"EUINEE26-00000" in sales_invoice.render(one())
 
+    def test_the_fee_invoice_carries_its_own_total(self):
+        """The two deductions are the fee and its VAT; the AWS document states
+        only their sum, so without this the reader adds 36.00 and 8.64 by hand
+        to recognise invoice 44.64 — which is what the accountant did, in red."""
+        assert b"44,64" in sales_invoice.render(one())
+
+    def test_the_withheld_vat_is_named_as_aws_s(self):
+        """Labelled "VAT on the listing fee withheld" beside a VAT 0% line, this
+        reads as our own tax subtracted and not charged, and was read that way:
+        it is AWS's VAT on AWS's fee, which reaches us as deductible input tax."""
+        document = sales_invoice.render(one())
+        assert b"AWS's Estonian VAT on that fee" in document
+
+    def test_the_sale_invoice_is_marked_as_a_document_aws_holds(self):
+        """`GetInvoicePDF` refuses every `EUMPIN*`: it is addressed to the buyer,
+        not to us. Printed as a bare "AWS invoice: <id>" it read as a document we
+        were withholding, and was requested every month with no answer possible."""
+        document = sales_invoice.render(one())
+        assert b"AWS's invoice to the buyer" in document
+        assert b"AWS invoice: " not in document
+
     def test_a_payout_with_no_reference_still_renders(self):
         document = sales_invoice.render(one({"disbursement_reference_number": "", "bank_trace_id": ""}))
         assert document.startswith(b"%PDF-1.4")

@@ -1077,8 +1077,8 @@ the reconciliation to what the bank received.
 ```
 🧾 Invoice to AWS — $1,200.00 · <customer>     ← threaded under the payout card
    AWS-20260924-88ca · 24 Sep 2026 · $1,200.00 invoiced,
-   less $36.00 listing fee + $8.64 VAT on it, $1,155.36 received.
-   Settles listing fee invoice EUINEE26-00000 by netting.
+   less $36.00 listing fee + $8.64 AWS VAT on it, $1,155.36 received.
+   Settles listing fee invoice EUINEE26-00000 ($44.64) by netting.
 ```
 
 **Whether these invoices carry VAT of ours is a determination, and the first reading of it
@@ -1124,6 +1124,27 @@ total and the same Article 9a note as before — verified against the rendered P
 the accountant's, and until it lands the only change in the channel and the pack is the customer
 block. **The seven October 2026 invoices and every earlier month went out at 0% and under the
 old customer block**, so a 24% ruling means reissuing them.
+
+**Three lines on the document said the wrong thing, and the accountant's red pen is the
+measurement.** He marked up two October invoices by hand on 2026-11-21. None of the marks is
+about a figure — every figure reconciled — and all three are about what a line *claims*:
+
+| Line | Was | Is now | What it was read as |
+| :--- | :--- | :--- | :--- |
+| the buyer's invoice id | `AWS invoice: EUMPINBE26-2180` | `AWS reference: … (AWS's invoice to the buyer)` | a document we were withholding — "please send this invoice", monthly, with no answer possible |
+| the withheld fee VAT | `Less VAT on the listing fee withheld` | `Less AWS's Estonian VAT on that fee, withheld` | our own VAT, subtracted and then not charged — which is how he reached "you should charge VAT" |
+| the netting line | `Settles listing fee invoice <id> by netting.` | `Listing fee invoice <id>, total 44,64 USD, settled by netting.` | unmatchable: the two deductions are the fee and its VAT separately, the AWS document states only their sum, so he added 36.00 and 8.64 by hand to find invoice 44.64 |
+
+`GetInvoicePDF` refuses every `EUMPIN*` — it serves only documents addressed to this account,
+and that one is addressed to the buyer — so the first line can never be satisfied by sending
+the document. Naming it as AWS's is the whole available fix. `tests/test_sales_invoice.py`
+holds all three by their rendered text.
+
+One gap is left open deliberately: **an AWS Inc. fee cites the numeric commercial invoice,
+not its `IINEE26-*` VAT twin**, because the feed carries the numeric one and the pairing lives
+in `invoicing:ListInvoiceSummaries` — `month_end._pair_documents()` already does it for the
+pack. Doing it here means an API call per invoice on the delivery path, for a document the
+reader can reach from the pack. Not built.
 
 **The payout is the trigger because it is the only independent check.** Both sides of the pair
 are known earlier — **28 of 30 sales carry gross, fee and fee VAT at the `INVOICED` stage**,

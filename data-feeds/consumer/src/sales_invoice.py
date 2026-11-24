@@ -443,7 +443,11 @@ def render(invoice):
     if invoice["period_start"] and invoice["period_end"]:
         detail.append(f"Period: {invoice['period_start']} to {invoice['period_end']}")
     if invoice["sale_invoice"]:
-        detail.append(f"AWS invoice: {invoice['sale_invoice']}")
+        # Named as AWS's document, not ours, because a bare "AWS invoice: <id>"
+        # reads as a document we are withholding. It is the invoice AWS issued
+        # to the buyer under Article 9a; `GetInvoicePDF` refuses it to us — the
+        # accountant asked for it monthly and no answer was possible.
+        detail.append(f"AWS reference: {invoice['sale_invoice']} (AWS's invoice to the buyer)")
     for line in detail:
         page.text(left + 4, y, line, size=8.5)
         y += 4.4
@@ -477,7 +481,12 @@ def render(invoice):
     page.text_right(right, y, f"-{money(invoice['fee'])}", size=9)
     y += 4.8
     if invoice["fee_vat"]:
-        page.text(left, y, "Less VAT on the listing fee withheld", size=9)
+        # Whose VAT this is has to be on the face of the document. Labelled
+        # "Less VAT on the listing fee withheld" beside a VAT 0% declaration, it
+        # reads as our own tax subtracted and not charged — which is exactly how
+        # the accountant read it, and why he concluded we must be charging VAT.
+        # It is AWS's VAT on AWS's fee, deductible to us as input tax.
+        page.text(left, y, "Less AWS's Estonian VAT on that fee, withheld", size=9)
         page.text_right(right, y, f"-{money(invoice['fee_vat'])}", size=9)
         y += 4.8
     page.rule(left + 110, y - 1.5, right, width=0.4)
@@ -487,7 +496,16 @@ def render(invoice):
 
     settled = []
     if invoice["fee_invoice"]:
-        settled.append(f"Listing fee invoice {invoice['fee_invoice']}, settled by netting.")
+        # With its own total, because the two deductions above are the fee and
+        # its VAT separately and the AWS document states only their sum. Without
+        # it the reader has to add 12.00 and 2.88 to recognise invoice 14.88 —
+        # which the accountant did by hand, in red, before asking which document
+        # the deduction belonged to.
+        total = money(invoice["fee"] + invoice["fee_vat"])
+        settled.append(
+            f"Listing fee invoice {invoice['fee_invoice']}, total {total} "
+            f"{currency}, settled by netting."
+        )
     if invoice["reference"]:
         settled.append(f"AWS disbursement reference {invoice['reference']}.")
     if invoice["bank_trace"]:

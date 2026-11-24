@@ -253,7 +253,7 @@ def sales_invoice_comment(invoice):
     withheld = f"{fee} listing fee"
     if invoice["fee_vat"]:
         fee_vat = formatting.money(f"{invoice['fee_vat']:.2f}", currency)
-        withheld += f" + {fee_vat} VAT on it"
+        withheld += f" + {fee_vat} AWS VAT on it"
 
     invoiced = f"{total} invoiced"
     if invoice["vat"]:
@@ -270,7 +270,14 @@ def sales_invoice_comment(invoice):
         f"{invoiced}, less {withheld}, {net} received.",
     ]
     if invoice["fee_invoice"]:
-        lines.append(f"Settles listing fee invoice `{invoice['fee_invoice']}` by netting.")
+        # With the fee invoice's own total, because the two deductions above are
+        # the fee and its VAT separately while the AWS document states only their
+        # sum — the reader otherwise adds them by hand to recognise the document.
+        settled = formatting.money(f"{invoice['fee'] + invoice['fee_vat']:.2f}", currency)
+        lines.append(
+            f"Settles listing fee invoice `{invoice['fee_invoice']}` "
+            f"({settled}) by netting."
+        )
     return "\n".join(lines)
 
 
