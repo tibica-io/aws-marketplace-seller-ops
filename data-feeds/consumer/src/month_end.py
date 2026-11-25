@@ -495,7 +495,11 @@ def self_invoices_csv(entries):
             "Sale, before deductions",
             "Listing fee withheld",
             "VAT on the listing fee withheld",
-            "Invoice total, paid to bank",
+            # Two columns rather than one, because a VAT rate charged on top
+            # separates them: the total then exceeds what AWS disbursed, and one
+            # column headed "paid to bank" would state the wrong figure.
+            "Invoice total",
+            "Paid to bank",
             "Customer",
             "AWS sales invoice",
             "Listing fee invoice settled by netting",
@@ -513,6 +517,7 @@ def self_invoices_csv(entries):
                 f"{entry['fee']:.2f}",
                 f"{entry['fee_vat']:.2f}",
                 f"{entry['total']:.2f}",
+                f"{entry['net']:.2f}",
                 sales_invoice.customer_name(entry),
                 entry["sale_invoice"],
                 entry["fee_invoice"],

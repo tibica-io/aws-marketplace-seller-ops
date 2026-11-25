@@ -486,14 +486,33 @@ def render(invoice):
     y = page.paragraph(left, y, vat_note(invoice["broker"]), right - left, size=8.5)
     y += 6
 
-    # No arithmetic here any more: the deductions are line items above and the
-    # total is already the figure that reached the bank. What is left is the
-    # references a reader needs to match this against AWS's own documents and
-    # against the bank line.
+    # Normally no arithmetic here: the deductions are line items above and the
+    # total is already the figure that reached the bank, leaving the references
+    # a reader needs to match this against AWS's documents and the bank line.
+    #
+    # A VAT rate charged *on top* is the exception and has to say so. The total
+    # then exceeds the payout by the VAT, so "settled in full" would be a claim
+    # the bank statement contradicts — the same branch the Slack comment makes.
     page.text(left, y, "Settlement", size=9, font=pdf.BOLD)
     y += 5.5
-    page.text(left, y, "Settled in full by AWS at source, net of the deductions above.", size=9)
-    y += 5.8
+    outstanding = round(invoice["total"] - invoice["net"], 2)
+    if outstanding > 0:
+        y = page.paragraph(
+            left,
+            y,
+            f"AWS settled {money(invoice['net'])} {currency} at source, net of the "
+            f"deductions above. The remaining {money(outstanding)} {currency} of VAT "
+            "is not covered by the payout.",
+            right - left,
+            size=9,
+            leading=4.6,
+        )
+        y += 1.2
+    else:
+        page.text(
+            left, y, "Settled in full by AWS at source, net of the deductions above.", size=9
+        )
+        y += 5.8
 
     settled = []
     if invoice["fee_invoice"]:

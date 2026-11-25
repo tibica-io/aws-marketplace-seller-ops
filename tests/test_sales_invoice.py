@@ -305,6 +305,31 @@ class TestTheOneCustomer:
         assert b"410 Terry Avenue North" in sales_invoice.render(one())
 
 
+class TestTheSettlementLineFollowsTheRate:
+    """"Settled in full" is only true while the total is the payout.
+
+    A rate charged on top makes the total exceed what AWS disbursed, and AWS
+    has no mechanism to pay VAT added after a payout it already made. The
+    document has to say that rather than claim the bank covered it.
+    """
+
+    def test_a_zero_rate_is_settled_in_full(self):
+        assert b"Settled in full by AWS at source" in sales_invoice.render(one())
+
+    def test_an_inclusive_rate_is_too(self, monkeypatch):
+        monkeypatch.setattr(sales_invoice, "VAT_RATE", 0.24)
+        monkeypatch.setattr(sales_invoice, "VAT_INCLUSIVE", True)
+        assert b"Settled in full by AWS at source" in sales_invoice.render(one())
+
+    def test_an_exclusive_rate_names_what_is_outstanding(self, monkeypatch):
+        monkeypatch.setattr(sales_invoice, "VAT_RATE", 0.24)
+        monkeypatch.setattr(sales_invoice, "VAT_INCLUSIVE", False)
+        document = sales_invoice.render(one())
+        assert b"Settled in full" not in document
+        assert b"1 155,36" in document, "what AWS actually disbursed"
+        assert b"277,29" in document, "the VAT the payout does not cover"
+
+
 class TestCustomerName:
     def test_an_unnamed_buyer_shows_the_agreement_not_the_account_id(self, fake_feeds):
         """`lookups.customer()` falls back to a bare account id so a Slack
