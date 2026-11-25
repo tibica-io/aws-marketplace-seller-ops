@@ -243,30 +243,21 @@ class TestVatTreatment:
         assert invoice["total"] == 1432.65
         assert invoice["total"] != invoice["net"]
 
-    def test_a_charged_eu_note_names_the_customer_and_where_the_vat_sits(self):
+    def test_a_charged_note_says_where_the_vat_sits(self):
         note = sales_invoice.vat_note("AWS_EUROPE", 0.24, inclusive=True)
-        assert "Amazon Web Services EMEA SARL" in note
-        assert sales_invoice.EU_CUSTOMER_VAT in note
+        assert "24%" in note
         assert "VAT inclusive" in note
         assert "Article 9a" not in note
 
-    def test_the_customer_is_the_sarl_itself(self):
-        """The Estonian branch held this position and made the document an EE→EE
-        domestic supply declaring 0% with nothing to cite. The SARL is who the
-        Article 44 reverse charge is to."""
-        block = sales_invoice.customer_block("AWS_EUROPE")
-        assert block[0] == "Amazon Web Services EMEA SARL"
-        assert any("Luxembourg" in line for line in block)
-        assert not any("EE102528066" in line for line in block)
-        assert block[-1] == f"VAT number: {sales_invoice.EU_CUSTOMER_VAT}"
-
-    def test_the_eu_entity_gets_the_reverse_charge_note(self):
+    def test_a_fee_tax_row_does_not_change_the_treatment(self):
+        """An `AWS_EUROPE` payout carries Estonian VAT on AWS's fee. That is
+        AWS's tax on AWS's supply and says nothing about ours."""
         invoice = one()
         assert invoice["broker"] == "AWS_EUROPE"
-        note = sales_invoice.VAT_NOTES[invoice["broker"]]
-        assert "Reverse charge" in note and "Article 44" in note
+        assert invoice["fee_vat"] == 8.64
+        assert invoice["vat"] == 0
 
-    def test_the_us_entity_is_out_of_scope_and_has_no_fee_tax(self):
+    def test_the_us_entity_has_no_fee_tax(self):
         us_rows = rows(
             {"broker_id": "AWS_INC", "amount": "-1164.000000"},
             [dict(REVENUE, broker_id="AWS_INC"), dict(FEE, broker_id="AWS_INC")],
@@ -275,36 +266,43 @@ class TestVatTreatment:
         assert invoice["broker"] == "AWS_INC"
         assert invoice["fee_vat"] == 0
         assert invoice["net"] == 1164.00
-        assert "outside the scope" in sales_invoice.VAT_NOTES["AWS_INC"]
-
-    def test_each_entity_is_addressed_as_itself(self):
-        assert "EMEA SARL" in sales_invoice.CUSTOMERS["AWS_EUROPE"][0]
-        assert "Amazon Web Services, Inc." == sales_invoice.CUSTOMERS["AWS_INC"][0]
 
 
-class TestTheEuCustomerVatNumber:
-    """A reverse charge that does not name the customer's registration is not one.
+class TestTheOneCustomer:
+    """Both brokers are invoiced to Amazon Web Services, Inc.
 
-    AWS states that number nowhere — its fee invoices carry only the Estonian
-    branch's `EE102528066` — so it is configuration, and configuration can be
-    missing. Declining is the safe failure: the payout card is still in the
-    channel and the invoice can be raised once the number is pushed.
+    Three addressees were tried in a week and the bank is what settled it: every
+    payout reaches the Payoneer statement as `Payment from Amazon`, in both
+    currencies and for both brokers, with no entity on the line. The Luxembourg
+    alternative needs a VAT number AWS states nowhere, and an unobtainable
+    number raises no invoices at all.
     """
 
-    def test_an_eu_payout_raises_nothing_without_it(self, monkeypatch):
-        monkeypatch.setattr(sales_invoice, "EU_CUSTOMER_VAT", "")
-        assert sales_invoice.invoices_for(rows()) == []
+    def test_the_eu_broker_is_addressed_to_the_us_entity(self):
+        block = sales_invoice.customer_block("AWS_EUROPE")
+        assert block[0] == "Amazon Web Services, Inc."
+        assert not any("Luxembourg" in line for line in block)
+        assert not any("EE102528066" in line for line in block)
 
-    def test_a_us_payout_is_unaffected(self, monkeypatch):
-        monkeypatch.setattr(sales_invoice, "EU_CUSTOMER_VAT", "")
-        us_rows = rows(
-            {"broker_id": "AWS_INC", "amount": "-1164.000000"},
-            [dict(REVENUE, broker_id="AWS_INC"), dict(FEE, broker_id="AWS_INC")],
+    def test_both_brokers_get_the_same_block_and_the_same_note(self):
+        assert sales_invoice.customer_block("AWS_EUROPE") == sales_invoice.customer_block(
+            "AWS_INC"
         )
-        assert sales_invoice.invoices_for(us_rows)[0]["broker"] == "AWS_INC"
+        assert sales_invoice.vat_note("AWS_EUROPE") == sales_invoice.vat_note("AWS_INC")
 
-    def test_the_number_reaches_the_rendered_document(self):
-        assert sales_invoice.EU_CUSTOMER_VAT.encode() in sales_invoice.render(one())
+    def test_the_ground_is_the_customer_being_outside_the_eu(self):
+        note = sales_invoice.vat_note("AWS_EUROPE")
+        assert note.startswith("VAT 0%")
+        assert "outside the European Union" in note
+        assert "Article 9a" not in note, "that one is about AWS's supply to the buyer"
+
+    def test_an_eu_payout_is_invoiced_at_all(self):
+        """It raised nothing for a day, while the Luxembourg route needed a VAT
+        number that does not exist on any AWS document."""
+        assert len(sales_invoice.invoices_for(rows())) == 1
+
+    def test_the_seattle_address_reaches_the_rendered_document(self):
+        assert b"410 Terry Avenue North" in sales_invoice.render(one())
 
 
 class TestCustomerName:
@@ -489,7 +487,7 @@ class TestStableNumbering:
 class TestVatNoteFollowsTheRate:
     def test_a_zero_rated_invoice_says_so(self):
         assert vat_note_for("AWS_EUROPE", 0).startswith("VAT 0%")
-        assert "Article 44" in vat_note_for("AWS_EUROPE", 0)
+        assert "outside the scope" in vat_note_for("AWS_EUROPE", 0)
 
     def test_a_charged_invoice_does_not_still_claim_zero(self):
         """`InvoiceVatRate` exists for exactly this case, and it was the one

@@ -21,25 +21,29 @@ It reconciled just as well arithmetically, and it meant the figure on our invoic
 never matched the figure on the bank line, which is the first thing anyone
 matching the two looks at.
 
-**The customer is decided by `broker_id`, never by currency.** The two are
-independent: of 128 payouts in the feed, 84 are USD through AWS Inc., 32 USD
-through AWS Europe, 8 EUR through AWS Inc. and 4 EUR through AWS Europe. Keying
-on the currency would address 32 payouts carrying Estonian VAT on the fee to the
-US entity, and 8 that AWS Inc. handled to Luxembourg. `broker_id` names the legal
-entity that actually transacted, and the fee invoice it issued agrees with it on
-every payout in the history. The invoice is denominated in whatever currency the
-payout arrived in.
+**There is one customer: Amazon Web Services, Inc.** Three addressees were tried
+in a week — AWS's issuer footer copied verbatim, the Eesti filiaal, then the SARL
+in Luxembourg — and what settled it is the bank. Every marketplace payout reaches
+the Payoneer statement as `Payment from Amazon`, in both currencies and for both
+brokers, with no entity on the line: seven USD lines and two EUR lines in October
+2026, the same label on all nine. Nothing downstream can tell the two entities
+apart, so the invoice names the one that is always correct about the counterparty
+being outside the EU, and the supply is outside the scope of Estonian VAT.
 
-**An EU supply is reverse charged, which is why the customer's VAT number is
-mandatory.** `AWS_EUROPE` invoices are addressed to Amazon Web Services EMEA SARL
-in Luxembourg and zero-rated under Article 44 of Directive 2006/112/EC, with the
-customer accounting for the VAT. A reverse charge needs the customer's VAT number
-on the face of the invoice, so `INVOICE_CUSTOMER_EU_VAT` is required and an EU
-invoice **raises nothing at all** while it is empty. Note AWS's own fee invoices
-never show that number — `EUINEE26-85580` carries only `EE102528066`, its Estonian
-branch — so it has to be confirmed against VIES and configured by hand. `AWS_INC`
-invoices need no such number: the customer is established outside the EU and the
-supply is outside the scope of Estonian VAT.
+The alternative was the SARL in Luxembourg with an Article 44 reverse charge, and
+it is undeliverable rather than wrong: a reverse charge has to name the customer's
+VAT number, AWS states that number on nothing it sends us — `EUINEE26-85580`
+carries only the Estonian branch's `EE102528066` — and an unobtainable number
+raises no invoices at all. Evidence does point the other way: AWS's fee invoices
+for the 36 `AWS_EUROPE` payouts are issued by the Estonian branch and charge 24%
+Estonian VAT. That is a question for the accountant, not for this file.
+
+`broker_id` is still carried on the model and still shapes the fee side. What no
+longer varies by it is the customer. Currency never decided it either: the two
+are independent — 84 payouts are USD through AWS Inc., 32 USD through AWS Europe,
+8 EUR through AWS Inc. and 4 EUR through AWS Europe — so a currency rule would
+have mis-addressed 40 of 128. The invoice is denominated in whatever currency the
+payout arrived in.
 
 `VAT_RATE` and `VAT_INCLUSIVE` remain for a determination that charges Estonian
 VAT on these supplies after all. They apply to the **net** total, which is the
@@ -113,59 +117,41 @@ SUPPLIER = settings.lines("INVOICE_SUPPLIER")
 # above was already being read from SSM. Empty prints the signature rule alone.
 SIGNATORY = settings.get("INVOICE_SIGNATORY")
 
-# Which AWS entity a sale transacted through is the buyer's tax jurisdiction
-# deciding, not us, and both are live in the same month. `broker_id` on the
-# payout names it.
-CUSTOMERS = {
-    # The SARL itself, not its Estonian branch. Both have been in this position:
-    # the branch was put here on 2026-11-21 because AWS quotes only its Estonian
-    # VAT number, which made the document an EE→EE domestic supply declaring 0%
-    # with no exemption to cite. Addressing the SARL is what makes the Article 44
-    # reverse charge the treatment, and it needs the SARL's own VAT number, which
-    # appears on none of AWS's paperwork and is configured instead.
-    EU_BROKER: [
-        "Amazon Web Services EMEA SARL",
-        "38 Avenue John F. Kennedy, L-1855 Luxembourg",
-        "R.C.S. Luxembourg: B186284",
-    ],
-    "AWS_INC": [
-        "Amazon Web Services, Inc.",
-        "410 Terry Avenue North, Seattle, WA 98109-5210, USA",
-    ],
-}
-
-# The customer's VAT number, for the EU entity only. Configuration rather than a
-# literal because it is not on anything AWS sends us and has to be verified
-# before it is relied on. Empty raises no EU invoices: a reverse charge with no
-# customer registration on the face of the invoice is not a reverse charge.
-EU_CUSTOMER_VAT = settings.get("INVOICE_CUSTOMER_EU_VAT").strip()
+# **One customer, whatever the payout's `broker_id` says.** Three addressees have
+# been in this position in a week — AWS's issuer footer, the Eesti filiaal, then
+# the SARL in Luxembourg — and the reason it settled here is the bank. Every
+# marketplace payout arrives on the Payoneer statement as `Payment from Amazon`,
+# in both currencies and for both brokers, with no entity on the line at all.
+# Verified against the October 2026 USD and EUR statements: seven USD lines and
+# two EUR lines, the same label on all nine, differing only in funding route.
+#
+# `broker_id` still decides what the *fee* side looks like, and it is still on
+# the invoice model — it is the customer that no longer varies.
+#
+# Note AWS's own fee invoices for the `AWS_EUROPE` payouts are issued by the
+# Estonian branch and charge Estonian VAT, which is evidence the other way, and
+# is a question for the accountant rather than for this file. What decided it
+# here is that the Luxembourg route needs a VAT number AWS states nowhere, and
+# an unobtainable number raises no invoices at all.
+CUSTOMER = [
+    "Amazon Web Services, Inc.",
+    "410 Terry Avenue North, Seattle, WA 98109-5210, USA",
+]
 
 
-def customer_block(broker):
-    """The customer's name and address, with the EU VAT number when there is one."""
-    lines = list(CUSTOMERS.get(broker, CUSTOMERS["AWS_INC"]))
-    if broker == EU_BROKER and EU_CUSTOMER_VAT:
-        lines.append(f"VAT number: {EU_CUSTOMER_VAT}")
-    return lines
+def customer_block(broker=None):
+    """The customer's name and address. `broker` is accepted and ignored."""
+    return list(CUSTOMER)
 
-# Each note has to state the ground for not charging, and the ground differs by
-# entity. The EU one used to cite Article 9a, which explains why AWS invoices the
-# *end buyer* in its own name and says nothing about our supply to AWS — the
-# accountant read the document on 2026-11-20 and said exactly that.
-VAT_NOTES = {
-    EU_BROKER: (
-        # An em dash here renders as a gap: `pdf.py` encodes WinAnsi and drops
-        # what it cannot map, so the punctuation on a legal note stays ASCII.
-        "VAT 0%. Reverse charge: the customer accounts for the VAT under Article 44 "
-        "of Directive 2006/112/EC (pöördmaksustamine). The supply to the end customer "
-        "is separately invoiced by AWS in its own name under Article 9a of Regulation "
-        "282/2011."
-    ),
-    "AWS_INC": (
-        "VAT 0%. The customer is established outside the European Union, so the supply "
-        "is outside the scope of Estonian VAT."
-    ),
-}
+
+# One ground, because there is one customer. The EU note used to cite Article 9a,
+# which explains why AWS invoices the *end buyer* in its own name and says
+# nothing about our supply to AWS — the accountant read the document on
+# 2026-11-20 and said exactly that.
+VAT_NOTE = (
+    "VAT 0%. The customer is established outside the European Union, so the supply "
+    "is outside the scope of Estonian VAT."
+)
 
 
 def vat_amounts(net, rate=None, inclusive=None):
@@ -194,24 +180,26 @@ def vat_amounts(net, rate=None, inclusive=None):
     return net, vat, round(net + vat, 2)
 
 
-def vat_note(broker, rate=None, inclusive=None):
+def vat_note(broker=None, rate=None, inclusive=None):
     """The legal note under the totals, which has to agree with them.
 
-    `VAT_NOTES` states the zero-rating these invoices normally carry. Printing it
+    `VAT_NOTE` states the zero-rating these invoices normally carry. Printing it
     beside a non-zero total would be a document that charges VAT and declares
     none — and a non-zero rate is exactly the case `InvoiceVatRate` exists for,
     so the one configuration the parameter was added to support was the one that
     produced a contradictory invoice.
 
-    A charged note names the establishment and says where the VAT sits. The
-    second half is not decoration: at a given total, inclusive and exclusive are
-    different amounts of tax, and a reader cannot tell which was meant from the
-    figures alone.
+    A charged note says where the VAT sits. That half is not decoration: at a
+    given total, inclusive and exclusive are different amounts of tax, and a
+    reader cannot tell which was meant from the figures alone.
+
+    `broker` is accepted and ignored, like everywhere else the customer used to
+    vary by it.
     """
     rate = VAT_RATE if rate is None else rate
     inclusive = VAT_INCLUSIVE if inclusive is None else inclusive
     if not rate:
-        return VAT_NOTES.get(broker, VAT_NOTES["AWS_INC"])
+        return VAT_NOTE
 
     placement = (
         "The amounts shown are VAT inclusive: AWS has already settled this payout, "
@@ -220,15 +208,6 @@ def vat_note(broker, rate=None, inclusive=None):
         else "VAT is added to the invoice amount, which therefore exceeds the sum "
         "AWS disbursed against this sale."
     )
-    if broker == EU_BROKER:
-        registration = (
-            f", VAT no. {EU_CUSTOMER_VAT}" if EU_CUSTOMER_VAT else ""
-        )
-        return (
-            f"VAT {rate * 100:.0f}% charged to Amazon Web Services EMEA SARL"
-            f"{registration}, in place of the Article 44 reverse charge this supply "
-            f"otherwise carries. {placement}"
-        )
     return (
         f"VAT {rate * 100:.0f}% charged as set by InvoiceVatRate. This overrides "
         "the zero-rating this supply otherwise carries; confirm the treatment "
@@ -320,16 +299,6 @@ def invoice_from(parent, children):
     broker = (parent.get("broker_id") or "").strip() or next(
         ((row.get("broker_id") or "").strip() for row in children if row.get("broker_id")), ""
     )
-    if broker == EU_BROKER and not EU_CUSTOMER_VAT:
-        # Declining is the safe failure: the payout card is still in the channel
-        # and the invoice can be raised later, whereas a reverse-charge invoice
-        # that does not name the customer's registration is not one.
-        print(
-            f"Payout {date} is an {EU_BROKER} supply and INVOICE_CUSTOMER_EU_VAT "
-            "is not set, so no invoice is raised"
-        )
-        return None
-
     detailed = cards.sale_line(children)
     fee_row = next(
         (

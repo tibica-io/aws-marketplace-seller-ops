@@ -51,17 +51,10 @@ supplier = [
 signatory = ""
 # Optional payment block at the head of each invoice.
 bank_details = []
-# The VAT number of the AWS entity an EU payout is invoiced to — Amazon Web
-# Services EMEA SARL in Luxembourg. **Required**: an EU payout raises no invoice
-# at all while this is empty, because a reverse charge that does not name the
-# customer's registration is not a reverse charge. AWS does not state this
-# number on anything it sends you — its listing fee invoices carry only its
-# local branch's number — so confirm it against VIES before setting it.
-customer_eu_vat = ""
-# VAT on the supply to AWS. Zero leaves EU invoices reverse charged under
-# Article 44 and non-EU ones outside the scope of Estonian VAT, which is where
-# every environment starts: whether your supply to AWS is taxable where you are
-# is a determination for your accountant. A fraction: 0.24 is 24%.
+# VAT on the supply to AWS. Zero leaves the invoice outside the scope of
+# Estonian VAT, on the ground that the customer is outside the EU, which is
+# where every environment starts: whether your supply to AWS is taxable where
+# you are is a determination for your accountant. A fraction: 0.24 is 24%.
 vat_rate = 0
 # Where a non-zero rate sits. True means the rate is already inside the payout,
 # so a 1,155.36 payout invoices 931.74 plus 223.62 of VAT and the total stays

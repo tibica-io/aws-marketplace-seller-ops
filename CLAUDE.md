@@ -1106,19 +1106,27 @@ total and carried the deductions in a settlement block below it. It reconciled j
 arithmetically, and it meant the figure on our invoice never equalled the figure on the bank
 line, which is the first thing anyone matching the two looks at.
 
-**The customer is decided by `broker_id`, never by currency.** The two are independent, and
-assuming otherwise is a 40-document error. Measured over all 128 payouts in the feed:
+**There is one customer, Amazon Web Services, Inc., and the bank is why.** Three addressees
+were tried in a week — AWS's issuer footer copied verbatim, the Eesti filiaal, then the SARL
+in Luxembourg. Every marketplace payout reaches the Payoneer statement as `Payment from
+Amazon`, in both currencies and for both brokers, with no entity on the line: verified against
+the October 2026 statements, seven USD lines and two EUR lines, the same label on all nine,
+differing only in funding route (`XX Perfsys OU` or `XX CITIBANK`). Nothing downstream
+distinguishes the two entities, so the invoice names the one that is always right about the
+counterparty being outside the EU, and the supply is outside the scope of Estonian VAT.
 
-| | `AWS_INC` | `AWS_EUROPE` |
-| :--- | ---: | ---: |
-| USD | 84 | 32 |
-| EUR | 8 | 4 |
+The Luxembourg route with an Article 44 reverse charge is **undeliverable rather than wrong**:
+a reverse charge has to name the customer's VAT number, and AWS states its Luxembourg number
+on nothing it sends us — `EUINEE26-85580` carries only the branch's `EE102528066`. An
+unobtainable number raises no invoices at all. The evidence pointing the other way is real and
+unresolved: AWS's fee invoices for the 36 `AWS_EUROPE` payouts are issued by the Estonian
+branch and charge 24% Estonian VAT. That is a question for the accountant.
 
-Keying on currency would address 32 payouts carrying Estonian VAT on the fee to the US entity,
-and 8 that AWS Inc. handled — `EUINEE26-*` against `2835809737` — to Luxembourg. `broker_id`
-names the entity that actually transacted, and the fee invoice it issued agrees with it on
-every payout in the history. The invoice is denominated in whatever currency the payout
-arrived in.
+**Currency never decided it either**, and assuming it did is a 40-document error. Over all 128
+payouts: 84 USD/`AWS_INC`, 32 USD/`AWS_EUROPE`, 8 EUR/`AWS_INC`, 4 EUR/`AWS_EUROPE` — the two
+axes are independent, so neither one can stand in for the other. `broker_id` stays on the
+invoice model and still shapes the fee side; what no longer varies by it is the customer. The
+invoice is denominated in whatever currency the payout arrived in.
 
 **Whether these invoices carry VAT of ours is a determination, and the first reading of it
 was wrong.** This page used to argue it from arithmetic: the accountant's worked example
@@ -1140,22 +1148,18 @@ its `EE102528066`, because that is the only registration AWS states anywhere on 
 invoices to us. That is an EE→EE domestic supply declaring 0% with no exemption to cite —
 precisely what the accountant had objected to, now in bold at the top of the page.
 
-**The reverse charge is the treatment, and the customer's VAT number is what it costs.** An
-`AWS_EUROPE` invoice is now addressed to the SARL in Luxembourg and zero-rated under Article
-44 of Directive 2006/112/EC, with the customer accounting for the VAT. A reverse charge has to
-name the customer's registration on the face of the invoice, and AWS states that number
-nowhere — `EUINEE26-85580` carries only the Estonian branch's. So `invoice.customer_eu_vat` is
-configuration, it has to be confirmed against VIES by hand, and **an EU payout raises no
-invoice at all while it is empty**. Declining is the safe failure: the payout card is still in
-the channel and the invoice can be raised once the number is pushed. An `AWS_INC` invoice
-needs no number — the customer is outside the EU and the supply is outside the scope.
+**The Luxembourg SARL was the next attempt and lasted a day.** An `AWS_EUROPE` invoice
+addressed there and reverse charged under Article 44 is the consistent EU position, and it
+needs the customer's VAT number on the face of the document — which AWS states nowhere. An
+`invoice.customer_eu_vat` setting that nobody can fill raises no EU invoices at all, so the
+setting is gone and so is the Luxembourg block. See "one customer" above for what replaced it.
 
 | | Was | Is now |
 | :--- | :--- | :--- |
-| Customer, EU | the Eesti filiaal, `EE102528066` | the SARL in Luxembourg, VAT number from configuration |
-| Entity chosen by | `broker_id` | unchanged — and the currency never enters into it |
-| EU note | Article 9a deemed supply | Article 44 reverse charge, with Article 9a kept as context for the *buyer's* invoice |
-| Non-EU note | "Supply to a non-EU customer" | names establishment outside the EU as the ground |
+| Customer | the Eesti filiaal, then the SARL in Luxembourg | Amazon Web Services, Inc., for **both** brokers |
+| Chosen by | `broker_id` | nothing — it does not vary. `broker_id` still shapes the fee side |
+| Note | Article 9a deemed supply, then Article 44 reverse charge | customer established outside the EU, outside the scope of Estonian VAT |
+| Customer VAT number | `invoice.customer_eu_vat`, required for EU | not needed, setting removed |
 | Invoice total | the gross sale | the payout, so it equals the bank line |
 | Deductions | a settlement block below the total | line items above it |
 | VAT base at a non-zero rate | the gross | the **net**, which is what is now invoiced |
@@ -1170,7 +1174,7 @@ that distinction.
 > [!IMPORTANT]
 > **The seven October 2026 invoices and every earlier month went out under the old model** —
 > gross total, Estonian branch or AWS's issuer footer as the customer, Article 9a note. They
-> need reissuing from the current code once the Luxembourg VAT number is configured.
+> need reissuing from the current code.
 
 **Three lines on the document said the wrong thing, and the accountant's red pen is the
 measurement.** He marked up two October invoices by hand on 2026-11-21. None of the marks is
