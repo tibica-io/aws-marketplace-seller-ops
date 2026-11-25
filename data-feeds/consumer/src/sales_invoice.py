@@ -6,41 +6,44 @@ its listing fee, and bills that fee back separately. Nothing in that chain
 produces the document our own books need — an invoice from us to AWS for what we
 supplied. Until now that was written by hand, monthly, from the bank statement.
 
-**The figure on the bank statement is the wrong figure to invoice.** A payout of
-USD 1,155.36 is a USD 1,200.00 sale with a USD 36.00 fee and USD 8.64 of VAT on
-that fee withheld at source. Invoicing what arrived understates revenue by the
-fee and leaves AWS's own fee invoice looking unpaid, which is exactly what the
-accountant found across seven months: 28 purchase invoices with no matching
-payment, because the netting was never recorded.
+**The invoice is for what the bank received, and the deductions are line items.**
+A payout of USD 1,155.36 is a USD 1,200.00 sale with a USD 36.00 fee and USD 8.64
+of VAT on that fee withheld at source. All three figures are on the document: the
+sale is the first line, the fee and its VAT are negative lines beneath it, and
+the total is the 1,155.36 that actually arrived. So the invoice reconciles to the
+bank statement by construction, and AWS's fee invoice is visibly settled by
+netting rather than left looking unpaid — which is what the accountant found
+across seven months: 28 purchase invoices with no matching payment.
 
-So the invoice states the **gross**, and the fee is shown underneath as the
-reconciliation to what the bank actually received.
+**This replaced an invoice for the gross, on 2026-11-25.** That version put
+1,200.00 in the total and carried the deductions in a settlement block below it.
+It reconciled just as well arithmetically, and it meant the figure on our invoice
+never matched the figure on the bank line, which is the first thing anyone
+matching the two looks at.
 
-**Whether these invoices carry VAT of ours is a determination, not arithmetic,
-and the first reading of it was wrong.** The original argument here was that the
-accountant's worked example `1155.36 + 36.00 + 8.64 = 1200.00` proves the total
-is the gross sale, so the 8.64 is AWS's VAT on AWS's fee and nothing of ours is
-due. That holds for the *reconciliation* and says nothing about the supply. On
-2026-11-20 the accountant pointed out what the document actually claims: it names
-a customer with an Estonian VAT number and charges 0%, grounded on an Article 9a
-note that explains who supplies the *end buyer*, not why our supply to AWS is
-untaxed. The two halves contradicted each other.
+**The customer is decided by `broker_id`, never by currency.** The two are
+independent: of 128 payouts in the feed, 84 are USD through AWS Inc., 32 USD
+through AWS Europe, 8 EUR through AWS Inc. and 4 EUR through AWS Europe. Keying
+on the currency would address 32 payouts carrying Estonian VAT on the fee to the
+US entity, and 8 that AWS Inc. handled to Luxembourg. `broker_id` names the legal
+entity that actually transacted, and the fee invoice it issued agrees with it on
+every payout in the history. The invoice is denominated in whatever currency the
+payout arrived in.
 
-The alternative considered was to address the invoice to the Luxembourg entity
-and apply the Article 44 reverse charge. AWS's own fee invoice `EUINEE26-85580`
-rules that out: its issuer block shows **only** `EE102528066` on every page, with
-no Luxembourg VAT number anywhere, and it charges us 24% Estonian VAT. AWS deals
-with an Estonian seller through its Estonian fixed establishment, so a domestic
-supply at 24% is the treatment the paperwork supports.
+**An EU supply is reverse charged, which is why the customer's VAT number is
+mandatory.** `AWS_EUROPE` invoices are addressed to Amazon Web Services EMEA SARL
+in Luxembourg and zero-rated under Article 44 of Directive 2006/112/EC, with the
+customer accounting for the VAT. A reverse charge needs the customer's VAT number
+on the face of the invoice, so `INVOICE_CUSTOMER_EU_VAT` is required and an EU
+invoice **raises nothing at all** while it is empty. Note AWS's own fee invoices
+never show that number — `EUINEE26-85580` carries only `EE102528066`, its Estonian
+branch — so it has to be confirmed against VIES and configured by hand. `AWS_INC`
+invoices need no such number: the customer is established outside the EU and the
+supply is outside the scope of Estonian VAT.
 
-So `VAT_RATE` is the rate and `VAT_INCLUSIVE` says where it sits, and the second
-one carries the money. AWS pays the gross less its fee and has no mechanism to
-settle VAT added afterwards, so a rate charged **on top** makes the invoice total
-1,488.00 against 1,155.36 received and the settlement block below stops tying to
-the bank — which is the one job this document has. Charged **inside** the gross,
-a 1,200.00 sale is 967.74 plus 232.26 of VAT, the total stays 1,200.00, and the
-reconciliation is untouched. Both default to off: the figures do not move until
-an operator sets them, because the ruling is the accountant's, not the code's.
+`VAT_RATE` and `VAT_INCLUSIVE` remain for a determination that charges Estonian
+VAT on these supplies after all. They apply to the **net** total, which is the
+consideration now invoiced, and both default to off.
 
 **The number is derived from the payout alone**, not from a counter. A counter
 would have to be the only allocator of invoice numbers, and it is not — invoices
@@ -114,19 +117,16 @@ SIGNATORY = settings.get("INVOICE_SIGNATORY")
 # deciding, not us, and both are live in the same month. `broker_id` on the
 # payout names it.
 CUSTOMERS = {
-    # The branch leads, the SARL follows as its parent. This block used to be a
-    # verbatim copy of AWS's own issuer footer, which put Luxembourg in the name
-    # position above an Estonian VAT number — a document that reads as though it
-    # invoices one establishment while quoting another's registration. The
-    # establishment named here is the one the treatment assumes, and it is the
-    # only one AWS gives a VAT number for.
+    # The SARL itself, not its Estonian branch. Both have been in this position:
+    # the branch was put here on 2026-11-21 because AWS quotes only its Estonian
+    # VAT number, which made the document an EE→EE domestic supply declaring 0%
+    # with no exemption to cite. Addressing the SARL is what makes the Article 44
+    # reverse charge the treatment, and it needs the SARL's own VAT number, which
+    # appears on none of AWS's paperwork and is configured instead.
     EU_BROKER: [
-        "Amazon Web Services EMEA SARL Eesti filiaal",
-        "Sõpruse pst 145, Kristiine linnaosa, Tallinn, Harju maakond 13425, Estonia",
-        "Registry code: 16527376",
-        "VAT number: EE102528066",
-        "Branch of Amazon Web Services EMEA SARL, 38 Avenue John F. Kennedy,",
-        "L-1855 Luxembourg, R.C.S. Luxembourg: B186284",
+        "Amazon Web Services EMEA SARL",
+        "38 Avenue John F. Kennedy, L-1855 Luxembourg",
+        "R.C.S. Luxembourg: B186284",
     ],
     "AWS_INC": [
         "Amazon Web Services, Inc.",
@@ -134,41 +134,64 @@ CUSTOMERS = {
     ],
 }
 
+# The customer's VAT number, for the EU entity only. Configuration rather than a
+# literal because it is not on anything AWS sends us and has to be verified
+# before it is relied on. Empty raises no EU invoices: a reverse charge with no
+# customer registration on the face of the invoice is not a reverse charge.
+EU_CUSTOMER_VAT = settings.get("INVOICE_CUSTOMER_EU_VAT").strip()
+
+
+def customer_block(broker):
+    """The customer's name and address, with the EU VAT number when there is one."""
+    lines = list(CUSTOMERS.get(broker, CUSTOMERS["AWS_INC"]))
+    if broker == EU_BROKER and EU_CUSTOMER_VAT:
+        lines.append(f"VAT number: {EU_CUSTOMER_VAT}")
+    return lines
+
+# Each note has to state the ground for not charging, and the ground differs by
+# entity. The EU one used to cite Article 9a, which explains why AWS invoices the
+# *end buyer* in its own name and says nothing about our supply to AWS — the
+# accountant read the document on 2026-11-20 and said exactly that.
 VAT_NOTES = {
     EU_BROKER: (
-        "VAT 0%. The supply to the end customer is invoiced by AWS in its own name "
-        "under Article 9a of Regulation 282/2011 and Article 28 of Directive "
-        "2006/112/EC."
+        # An em dash here renders as a gap: `pdf.py` encodes WinAnsi and drops
+        # what it cannot map, so the punctuation on a legal note stays ASCII.
+        "VAT 0%. Reverse charge: the customer accounts for the VAT under Article 44 "
+        "of Directive 2006/112/EC (pöördmaksustamine). The supply to the end customer "
+        "is separately invoiced by AWS in its own name under Article 9a of Regulation "
+        "282/2011."
     ),
-    "AWS_INC": "VAT 0%. Supply to a non-EU customer, outside the scope of Estonian VAT.",
+    "AWS_INC": (
+        "VAT 0%. The customer is established outside the European Union, so the supply "
+        "is outside the scope of Estonian VAT."
+    ),
 }
 
 
-def vat_amounts(gross, rate=None, inclusive=None):
-    """`(taxable, vat, total)` for a gross sale — the three figures the PDF prints.
+def vat_amounts(net, rate=None, inclusive=None):
+    """`(taxable, vat, total)` for the amount invoiced — the figures the PDF prints.
 
-    `gross` is always the sale AWS settled against, so it anchors the settlement
-    block whichever way the rate is applied. What moves is which side of it the
-    tax sits on:
+    `net` is what AWS actually disbursed, which is the consideration this invoice
+    is for. What a rate moves is which side of it the tax sits on:
 
-    - inclusive: the gross already contains the VAT, so the taxable amount is
-      `gross / (1 + rate)` and the total stays the gross. 1,200.00 at 24% is
-      967.74 plus 232.26.
-    - exclusive: the VAT is added, so the taxable amount is the gross and the
-      total exceeds what AWS paid. 1,200.00 at 24% is 1,200.00 plus 288.00.
+    - inclusive: the net already contains the VAT, so the taxable amount is
+      `net / (1 + rate)` and the total stays the net. 1,155.36 at 24% is
+      931.74 plus 223.62.
+    - exclusive: the VAT is added, so the taxable amount is the net and the total
+      exceeds what AWS paid. 1,155.36 at 24% is 1,155.36 plus 277.29.
 
-    At a zero rate the two agree and both return the gross untouched, which is
-    the state every environment is in until a determination says otherwise.
+    At a zero rate the two agree and both return the net untouched, which is the
+    state every environment is in until a determination says otherwise.
     """
     rate = VAT_RATE if rate is None else rate
     inclusive = VAT_INCLUSIVE if inclusive is None else inclusive
     if not rate:
-        return gross, 0.0, gross
+        return net, 0.0, net
     if inclusive:
-        vat = round(gross - gross / (1 + rate), 2)
-        return round(gross - vat, 2), vat, gross
-    vat = round(gross * rate, 2)
-    return gross, vat, round(gross + vat, 2)
+        vat = round(net - net / (1 + rate), 2)
+        return round(net - vat, 2), vat, net
+    vat = round(net * rate, 2)
+    return net, vat, round(net + vat, 2)
 
 
 def vat_note(broker, rate=None, inclusive=None):
@@ -191,17 +214,20 @@ def vat_note(broker, rate=None, inclusive=None):
         return VAT_NOTES.get(broker, VAT_NOTES["AWS_INC"])
 
     placement = (
-        "The amounts shown are VAT inclusive: AWS settles the gross sale less its "
-        "listing fee, so no VAT is added for AWS to pay separately."
+        "The amounts shown are VAT inclusive: AWS has already settled this payout, "
+        "so no VAT is added for AWS to pay separately."
         if inclusive
         else "VAT is added to the invoice amount, which therefore exceeds the sum "
         "AWS disbursed against this sale."
     )
     if broker == EU_BROKER:
+        registration = (
+            f", VAT no. {EU_CUSTOMER_VAT}" if EU_CUSTOMER_VAT else ""
+        )
         return (
-            f"VAT {rate * 100:.0f}% on a domestic supply to the Estonian "
-            "establishment of Amazon Web Services EMEA SARL, VAT no. EE102528066. "
-            f"{placement}"
+            f"VAT {rate * 100:.0f}% charged to Amazon Web Services EMEA SARL"
+            f"{registration}, in place of the Article 44 reverse charge this supply "
+            f"otherwise carries. {placement}"
         )
     return (
         f"VAT {rate * 100:.0f}% charged as set by InvoiceVatRate. This overrides "
@@ -294,6 +320,16 @@ def invoice_from(parent, children):
     broker = (parent.get("broker_id") or "").strip() or next(
         ((row.get("broker_id") or "").strip() for row in children if row.get("broker_id")), ""
     )
+    if broker == EU_BROKER and not EU_CUSTOMER_VAT:
+        # Declining is the safe failure: the payout card is still in the channel
+        # and the invoice can be raised later, whereas a reverse-charge invoice
+        # that does not name the customer's registration is not one.
+        print(
+            f"Payout {date} is an {EU_BROKER} supply and INVOICE_CUSTOMER_EU_VAT "
+            "is not set, so no invoice is raised"
+        )
+        return None
+
     detailed = cards.sale_line(children)
     fee_row = next(
         (
@@ -304,11 +340,10 @@ def invoice_from(parent, children):
         {},
     )
 
-    # Three figures rather than one, because the total is no longer always the
-    # gross: `render()` and the settlement block each need to name the right one,
-    # and recomputing `gross + vat` at every site is how the totals and the
-    # reconciliation came to disagree.
-    taxable, vat, total = vat_amounts(gross)
+    # Computed from the net, which is what this invoice is for. `gross` and the
+    # two deductions are still carried, because they are the line items that
+    # explain how the total was arrived at.
+    taxable, vat, total = vat_amounts(net)
 
     return {
         "number": number_for(date, parent),
@@ -411,12 +446,12 @@ def render(invoice):
 
     page.text(left, y, "Customer", size=8, font=pdf.BOLD)
     y += 4.6
-    for index, line in enumerate(CUSTOMERS.get(invoice["broker"], CUSTOMERS["AWS_INC"])):
+    for index, line in enumerate(customer_block(invoice["broker"])):
         page.text(left, y, line, size=9.5, font=pdf.BOLD if index == 0 else pdf.REGULAR)
         y += 4.6
     y += 8
 
-    page.text(left, y, f"Invoice No.{invoice['number']}", size=13, font=pdf.BOLD)
+    page.text(left, y, f"Invoice No. {invoice['number']}", size=13, font=pdf.BOLD)
     page.text_right(right, y, f"Date: {invoice['date']}", size=10)
     y += 10
 
@@ -428,10 +463,10 @@ def render(invoice):
     page.rule(left, y, right)
     y += 6.5
 
-    # The taxable amount, not the gross: at a non-zero inclusive rate a line of
-    # 1,200.00 above a total of 1,200.00 that also declares 232.26 of VAT is a
-    # column that does not add up. At a zero rate the two are the same figure.
-    page.text_right(right, y, money(invoice["taxable"]), size=10)
+    # The gross sale, which the deductions below subtract from. A non-zero rate
+    # is the one case where the column does not then add to the total — the
+    # taxable amount is printed again under the rule, where it does.
+    page.text_right(right, y, money(invoice["gross"]), size=10)
     # Wrapped short of the amount column so a longer description can never run
     # into the figure beside it.
     y = page.paragraph(left, y, DESCRIPTION, right - left - 35, size=10, leading=5)
@@ -453,6 +488,19 @@ def render(invoice):
         y += 4.4
     y += 3
 
+    # The deductions are line items rather than a reconciliation printed below
+    # the total, so the total is the figure on the bank statement. AWS withholds
+    # both at source: they are shown here because they are what the gross was
+    # reduced by, and the fee invoice they settle is named under the totals.
+    page.text(left, y, "Less AWS Marketplace listing fee withheld", size=10)
+    page.text_right(right, y, f"-{money(invoice['fee'])}", size=10)
+    y += 5.5
+    if invoice["fee_vat"]:
+        page.text(left, y, "Less AWS's Estonian VAT on that fee, withheld", size=10)
+        page.text_right(right, y, f"-{money(invoice['fee_vat'])}", size=10)
+        y += 5.5
+    y += 1
+
     page.rule(left, y, right)
     y += 6
     if invoice["vat"]:
@@ -469,30 +517,14 @@ def render(invoice):
     y = page.paragraph(left, y, vat_note(invoice["broker"]), right - left, size=8.5)
     y += 6
 
-    # The reconciliation is the whole reason this document exists: it is what
-    # ties an invoice for the gross to the smaller figure on the bank statement,
-    # and what shows AWS's fee invoice as settled rather than unpaid.
+    # No arithmetic here any more: the deductions are line items above and the
+    # total is already the figure that reached the bank. What is left is the
+    # references a reader needs to match this against AWS's own documents and
+    # against the bank line.
     page.text(left, y, "Settlement", size=9, font=pdf.BOLD)
     y += 5.5
-    page.text(left, y, f"Invoice total", size=9)
-    page.text_right(right, y, money(invoice["total"]), size=9)
-    y += 4.8
-    page.text(left, y, "Less AWS Marketplace listing fee withheld", size=9)
-    page.text_right(right, y, f"-{money(invoice['fee'])}", size=9)
-    y += 4.8
-    if invoice["fee_vat"]:
-        # Whose VAT this is has to be on the face of the document. Labelled
-        # "Less VAT on the listing fee withheld" beside a VAT 0% declaration, it
-        # reads as our own tax subtracted and not charged — which is exactly how
-        # the accountant read it, and why he concluded we must be charging VAT.
-        # It is AWS's VAT on AWS's fee, deductible to us as input tax.
-        page.text(left, y, "Less AWS's Estonian VAT on that fee, withheld", size=9)
-        page.text_right(right, y, f"-{money(invoice['fee_vat'])}", size=9)
-        y += 4.8
-    page.rule(left + 110, y - 1.5, right, width=0.4)
-    page.text(left, y + 2, "Paid to bank", size=9, font=pdf.BOLD)
-    page.text_right(right, y + 2, money(invoice["net"]), size=9, font=pdf.BOLD)
-    y += 11
+    page.text(left, y, "Settled in full by AWS at source, net of the deductions above.", size=9)
+    y += 5.8
 
     settled = []
     if invoice["fee_invoice"]:

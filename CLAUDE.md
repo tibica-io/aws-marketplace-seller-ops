@@ -87,7 +87,8 @@ Stack-specific code:
 | `data-feeds/consumer/src/watermark.py` | DynamoDB marks, conditional forward-only writes |
 | `data-feeds/consumer/src/announce.py` | the consumer's Slack client, `post()`, `upload()` |
 | `data-feeds/consumer/src/month_end.py` | scheduled Lambda: last month's invoices, both sides, with the PDFs |
-| `data-feeds/consumer/src/sales_invoice.py` | our invoice *to* AWS for a payout: gross, fee shown separately |
+| `data-feeds/consumer/src/sales_invoice.py` | our invoice *to* AWS for a payout: the payout as the total, the sale and the deductions as lines |
+| `data-feeds/consumer/src/fee_invoice.py` | AWS's listing fee restated as a purchase invoice, for the pack |
 | `data-feeds/consumer/src/pdf.py` | a dependency-free one-page PDF writer, base-14 Helvetica |
 
 Everything outside the two stacks:
@@ -952,6 +953,25 @@ CSV. Safe to rebuild because the number is derived from the payout rather than f
 this reproduces the document that was posted, it does not issue a second one. They are dated by
 the **payout**, not by the sale — `unbilled_sales()` is the same statement from the other end.
 
+**The fees go in twice, and the second copy is deliberate.** `fees/` holds AWS's own invoice
+documents, which are the tax documents. `fees-as-purchase-invoices/` holds the same charges
+rendered by `fee_invoice.py` in the shape the books post: AWS as supplier, Perfsys as customer,
+one line, VAT broken out, total. The netting means no payment ever leaves the bank to anchor
+that entry, and an EU fee's Estonian VAT is deductible input tax only against a purchase
+invoice the books actually hold.
+
+- **They say what they are.** Each page carries `Restatement of AWS invoice <id>`, because two
+  indistinguishable papers for one charge is how a charge gets booked twice. The AWS document
+  is the one to file; this is the posting document beside it.
+- **They are rendered from `ListInvoiceSummaries`, not fetched**, so a month whose PDFs AWS
+  will no longer serve — anything before 1 June 2025 — still gets one per fee.
+- **The figures are the filing ones.** A fee is billed in one currency and assessed in another:
+  USD 103.47 on the face of `EUINEE26-85580`, EUR 89.28 payable, EUR 17.28 of VAT, and the euro
+  figure is what is reclaimed. `month_end.fees()` has already resolved that pair, so the billed
+  amount is printed underneath as a cross-reference rather than silently dropped.
+- **They share the pack's one document budget** rather than getting an exemption from it, and
+  they are the third claim on it — the cap bounds the archive, not one side of it.
+
 **A sales invoice is addressed to the buyer, so AWS neither lists it nor hands it over.**
 `ListInvoiceSummaries` returns only documents addressed to this account — listing fees as
 `ReceiverRole=SELLER`, our own consumption bills as `BUYER` — and **`GetInvoicePDF` enforces the
@@ -1068,18 +1088,37 @@ statement, and the accountant found what the hand method costs: **28 AWS purchas
 across seven months with no matching payment**, because the netting was never recorded
 anywhere.
 
-**The figure on the bank statement is the wrong figure to invoice.** A USD 1,155.36 payout is
-a USD 1,200.00 sale with USD 36.00 of fee and USD 8.64 of VAT on that fee withheld at source.
-Invoicing what arrived understates revenue by the fee *and* leaves AWS's own fee invoice
-looking unpaid. So `sales_invoice.py` invoices the **gross**, and shows the fee underneath as
-the reconciliation to what the bank received.
+**The invoice totals what the bank received, and the deductions are line items.** A USD
+1,155.36 payout is a USD 1,200.00 sale with USD 36.00 of fee and USD 8.64 of VAT on that fee
+withheld at source. All three are on the document — the sale first, the two deductions beneath
+it, the payout as the total — so it matches the bank line without arithmetic and AWS's fee
+invoice is visibly settled by netting rather than left looking unpaid.
 
 ```
-🧾 Invoice to AWS — $1,200.00 · <customer>     ← threaded under the payout card
-   AWS-20260924-88ca · 24 Sep 2026 · $1,200.00 invoiced,
-   less $36.00 listing fee + $8.64 AWS VAT on it, $1,155.36 received.
+🧾 Invoice to AWS — $1,155.36 · <customer>     ← threaded under the payout card
+   AWS-20260924-88ca · 24 Sep 2026 · $1,200.00 sale less $36.00 listing fee
+   + $8.64 AWS VAT on it, $1,155.36 invoiced and received.
    Settles listing fee invoice EUINEE26-00000 ($44.64) by netting.
 ```
+
+**This replaced an invoice for the gross on 2026-11-25.** That version put 1,200.00 in the
+total and carried the deductions in a settlement block below it. It reconciled just as well
+arithmetically, and it meant the figure on our invoice never equalled the figure on the bank
+line, which is the first thing anyone matching the two looks at.
+
+**The customer is decided by `broker_id`, never by currency.** The two are independent, and
+assuming otherwise is a 40-document error. Measured over all 128 payouts in the feed:
+
+| | `AWS_INC` | `AWS_EUROPE` |
+| :--- | ---: | ---: |
+| USD | 84 | 32 |
+| EUR | 8 | 4 |
+
+Keying on currency would address 32 payouts carrying Estonian VAT on the fee to the US entity,
+and 8 that AWS Inc. handled — `EUINEE26-*` against `2835809737` — to Luxembourg. `broker_id`
+names the entity that actually transacted, and the fee invoice it issued agrees with it on
+every payout in the history. The invoice is denominated in whatever currency the payout
+arrived in.
 
 **Whether these invoices carry VAT of ours is a determination, and the first reading of it
 was wrong.** This page used to argue it from arithmetic: the accountant's worked example
@@ -1095,35 +1134,43 @@ yours" — does not follow, because those are two supplies running in opposite d
 fee's input VAT stands on the branch's invoice to us regardless. The half that bites is that we
 printed `EE102528066` on our own document and then charged nothing.
 
-**The reverse-charge alternative is not draftable, and AWS's own paperwork is what settles
-it.** Re-addressing the invoice to the Luxembourg entity under Article 44 was the other
-consistent position. Fee invoice `EUINEE26-85580`, fetched through `invoicing:GetInvoicePDF`,
-shows `EE102528066` on all three pages and **no Luxembourg VAT number anywhere** — there is no
-number to cite — while charging us 24% Estonian VAT. AWS deals with an Estonian seller through
-its Estonian fixed establishment, so a domestic supply at 24% is what the documents support.
+**Addressing the Estonian branch was tried for four days and made the contradiction sharper.**
+From 2026-11-21 the customer block led with `Amazon Web Services EMEA SARL Eesti filiaal` and
+its `EE102528066`, because that is the only registration AWS states anywhere on its own
+invoices to us. That is an EE→EE domestic supply declaring 0% with no exemption to cite —
+precisely what the accountant had objected to, now in bold at the top of the page.
+
+**The reverse charge is the treatment, and the customer's VAT number is what it costs.** An
+`AWS_EUROPE` invoice is now addressed to the SARL in Luxembourg and zero-rated under Article
+44 of Directive 2006/112/EC, with the customer accounting for the VAT. A reverse charge has to
+name the customer's registration on the face of the invoice, and AWS states that number
+nowhere — `EUINEE26-85580` carries only the Estonian branch's. So `invoice.customer_eu_vat` is
+configuration, it has to be confirmed against VIES by hand, and **an EU payout raises no
+invoice at all while it is empty**. Declining is the safe failure: the payout card is still in
+the channel and the invoice can be raised once the number is pushed. An `AWS_INC` invoice
+needs no number — the customer is outside the EU and the supply is outside the scope.
 
 | | Was | Is now |
 | :--- | :--- | :--- |
-| Customer block | AWS's issuer footer copied verbatim: Luxembourg in the name position, `EE102528066` four lines below | the Eesti filiaal leads, with the SARL beneath it as the parent |
-| Rate | `invoice.vat_rate`, default `0` | unchanged, still `0` by default |
-| Where the VAT sits | on top of the gross, the only form implemented | `invoice.vat_inclusive` picks, default off |
-| Invoice model | `gross` plus a `vat` added at three call sites | `taxable`, `vat`, `total` computed once by `vat_amounts()` |
-| Line item | the gross | the **taxable** amount, so the column adds up |
-| Charged note | "as set by InvoiceVatRate… confirm the treatment before issuing" | names the establishment, the VAT number, and whether VAT is inside or on top |
+| Customer, EU | the Eesti filiaal, `EE102528066` | the SARL in Luxembourg, VAT number from configuration |
+| Entity chosen by | `broker_id` | unchanged — and the currency never enters into it |
+| EU note | Article 9a deemed supply | Article 44 reverse charge, with Article 9a kept as context for the *buyer's* invoice |
+| Non-EU note | "Supply to a non-EU customer" | names establishment outside the EU as the ground |
+| Invoice total | the gross sale | the payout, so it equals the bank line |
+| Deductions | a settlement block below the total | line items above it |
+| VAT base at a non-zero rate | the gross | the **net**, which is what is now invoiced |
 
-**Inclusive is the form that works, and the settlement block is why.** AWS pays the gross less
-its fee and has no mechanism to settle VAT added afterwards. Charged on top, a 1,200.00 sale
-invoices 1,488.00 against 1,155.36 received and the reconciliation below the totals stops tying
-to the bank — which is this document's only job. Charged inside, the sale is 967.74 plus 232.26,
-the total stays 1,200.00, and the settlement is untouched.
-`test_an_inclusive_rate_keeps_the_settlement_reconciling` and the `_does_not` beside it hold
-exactly that distinction.
+**Both VAT settings still default to off.** A zero rate renders the same figures either way.
+The ruling is the accountant's, and `invoice.vat_inclusive` is the one to set with it — charged
+on top, a 1,155.36 payout invoices 1,432.65 and the total stops matching the bank line, which
+AWS has no mechanism to settle because the payout is already made.
+`test_an_inclusive_rate_keeps_the_total_on_the_bank_line` and the `_does_not` beside it hold
+that distinction.
 
-**Both settings default to off, so nothing moved.** A zero rate renders the same line, the same
-total and the same Article 9a note as before — verified against the rendered PDF. The ruling is
-the accountant's, and until it lands the only change in the channel and the pack is the customer
-block. **The seven October 2026 invoices and every earlier month went out at 0% and under the
-old customer block**, so a 24% ruling means reissuing them.
+> [!IMPORTANT]
+> **The seven October 2026 invoices and every earlier month went out under the old model** —
+> gross total, Estonian branch or AWS's issuer footer as the customer, Article 9a note. They
+> need reissuing from the current code once the Luxembourg VAT number is configured.
 
 **Three lines on the document said the wrong thing, and the accountant's red pen is the
 measurement.** He marked up two October invoices by hand on 2026-11-21. None of the marks is

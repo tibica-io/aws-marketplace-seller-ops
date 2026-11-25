@@ -51,16 +51,22 @@ supplier = [
 signatory = ""
 # Optional payment block at the head of each invoice.
 bank_details = []
-# VAT on the supply to AWS. Zero leaves the invoice zero-rated with the Article
-# 9a deemed-supply note, which is where every environment starts: whether your
-# supply to AWS is taxable is a determination for your accountant, and AWS deals
-# with an EU seller through a local establishment that may carry a local VAT
-# number. A fraction: 0.24 is 24%.
+# The VAT number of the AWS entity an EU payout is invoiced to — Amazon Web
+# Services EMEA SARL in Luxembourg. **Required**: an EU payout raises no invoice
+# at all while this is empty, because a reverse charge that does not name the
+# customer's registration is not a reverse charge. AWS does not state this
+# number on anything it sends you — its listing fee invoices carry only its
+# local branch's number — so confirm it against VIES before setting it.
+customer_eu_vat = ""
+# VAT on the supply to AWS. Zero leaves EU invoices reverse charged under
+# Article 44 and non-EU ones outside the scope of Estonian VAT, which is where
+# every environment starts: whether your supply to AWS is taxable where you are
+# is a determination for your accountant. A fraction: 0.24 is 24%.
 vat_rate = 0
-# Where a non-zero rate sits. True means the rate is already inside the sale
-# amount, so a 1,200.00 sale invoices 967.74 plus 232.26 of VAT and the total
-# stays 1,200.00. False adds it on top, making the total 1,488.00 — which AWS
-# will not pay, because it settles the sale less its fee and nothing more, so
-# the settlement block on the invoice stops reconciling to the bank.
+# Where a non-zero rate sits. True means the rate is already inside the payout,
+# so a 1,155.36 payout invoices 931.74 plus 223.62 of VAT and the total stays
+# 1,155.36. False adds it on top, making the total 1,432.65 — which AWS will not
+# pay, because the payout has already been made, so the invoice stops matching
+# the bank line.
 vat_inclusive = false
 number_prefix = "AWS"

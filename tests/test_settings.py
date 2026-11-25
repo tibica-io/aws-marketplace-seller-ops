@@ -133,3 +133,4 @@ def test_the_example_configuration_parses():
     document = tomllib.loads(path.read_text())
     assert "vat_rate" in document["invoice"]
     assert "vat_inclusive" in document["invoice"]
+    assert "customer_eu_vat" in document["invoice"]

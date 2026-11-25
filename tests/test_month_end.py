@@ -466,8 +466,15 @@ class TestPack:
             "2026-08", sale_entries, month_end.fees(august_summaries), lambda invoice: None
         )
         names = zipfile.ZipFile(io.BytesIO(payload)).namelist()
-        assert names == ["2026-08-sales.csv", "2026-08-fees.csv"]
+        assert names[:2] == ["2026-08-sales.csv", "2026-08-fees.csv"]
         assert missing == ["EUINEE26-10001", "IINEE26-10002"]
+        # The purchase restatements are rendered from the summaries rather than
+        # fetched, so a month whose documents AWS will not serve still has a
+        # posting document for every fee.
+        assert names[2:] == [
+            "fees-as-purchase-invoices/EUINEE26-10001.pdf",
+            "fees-as-purchase-invoices/IINEE26-10002.pdf",
+        ]
 
     def test_documents_are_filed_by_side(self, august_summaries):
         sale_entries = month_end.sales([sale_row("EUMPIN-1", "09", 400.0)])
@@ -906,3 +913,6 @@ class TestPackCap:
         assert len(pdfs) == 4, pdfs
         assert sum(1 for n in pdfs if n.startswith("fees/")) == 3
         assert sum(1 for n in pdfs if n.startswith("invoices-to-aws/")) == 1
+        # The budget was spent before the restatements, and they are the third
+        # claim on it rather than a fourth exemption from it.
+        assert sum(1 for n in pdfs if n.startswith("fees-as-purchase-invoices/")) == 0

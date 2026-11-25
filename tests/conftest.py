@@ -48,6 +48,9 @@ os.environ.setdefault("EVENT_CARD_TABLE", "test-event-cards")
 os.environ.setdefault("CHANGE_SET_TABLE", "test-change-sets")
 os.environ.setdefault("INVOICE_SUPPLIER", "Seller OÜ (00000000)|Street 1, Tallinn 10111, Estonia|VAT number: EE000000000")
 os.environ.setdefault("INVOICE_SIGNATORY", "A. Seller")
+# Invented, like every other fixture value. Its presence is what lets an EU
+# payout be invoiced at all; the tests for its absence set it empty themselves.
+os.environ.setdefault("INVOICE_CUSTOMER_EU_VAT", "LU00000000")
 
 
 # --- The two `handler` modules ---------------------------------------------

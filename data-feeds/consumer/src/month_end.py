@@ -79,6 +79,7 @@ import zipfile
 import boto3
 
 import cards
+import fee_invoice
 import feeds
 import formatting
 import invoices
@@ -765,6 +766,22 @@ def build_pack(period, sale_entries, fee_entries, fetch_pdf, self_entries=()):
             except Exception as error:
                 print(f"{invoice['number']}: could not render our invoice: {error}")
                 missing.append(invoice["number"])
+        # The fees again, as purchase invoices. AWS's own documents are already
+        # in `fees/` above and are the tax documents; these restate them in the
+        # shape the books post — supplier, customer, net, VAT, total — because
+        # the netting means no payment ever leaves the bank to anchor the entry.
+        # They are rendered from the summaries rather than fetched, so a month
+        # whose documents AWS no longer serves still gets them. Inside the same
+        # budget as everything else: the cap bounds the archive, not one side.
+        room = max(room - len(list(self_entries)[:room]), 0)
+        for entry in fee_entries[:room]:
+            try:
+                archive.writestr(
+                    f"fees-as-purchase-invoices/{fee_invoice.filename(entry)}",
+                    fee_invoice.render(entry),
+                )
+            except Exception as error:
+                print(f"{entry['invoice']}: could not render the fee invoice: {error}")
     return buffer.getvalue(), missing
 
 
