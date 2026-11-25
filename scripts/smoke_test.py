@@ -419,7 +419,7 @@ def check_invoice_rendering(ctx, report):
     # Through `vat_amounts` rather than as three hand-written numbers, so this
     # renders under the treatment the environment is actually configured for and
     # a hand-written fixture cannot drift from what `invoice_from` builds.
-    taxable, vat, total = sales_invoice.vat_amounts(100.0)
+    taxable, vat, total = sales_invoice.vat_amounts(96.28)
     invoice = {
         "number": "SMOKE-00000000-0000", "date": "2026-01-01", "currency": "USD",
         "gross": 100.0, "fee": 3.0, "fee_vat": 0.72, "net": 96.28,
@@ -438,7 +438,7 @@ def check_invoice_rendering(ctx, report):
     treatment = "zero-rated"
     if rate:
         inside = "included in" if sales_invoice.VAT_INCLUSIVE else "added to"
-        treatment = f"VAT {rate * 100:.0f}% {inside} the sale"
+        treatment = f"VAT {rate * 100:.0f}% {inside} the payout"
     report.record(PASS, "invoice rendering", f"{len(document):,} byte PDF, {signed}, {treatment}")
 
 

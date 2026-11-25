@@ -489,10 +489,13 @@ def self_invoices_csv(entries):
             "Invoice (issued by us to AWS)",
             "Date",
             "Currency",
-            "Gross invoiced",
+            # "Gross invoiced" until the invoice stopped being for the gross.
+            # The sale, the two deductions and the total are the document's own
+            # four lines, in its own order.
+            "Sale, before deductions",
             "Listing fee withheld",
             "VAT on the listing fee withheld",
-            "Paid to bank",
+            "Invoice total, paid to bank",
             "Customer",
             "AWS sales invoice",
             "Listing fee invoice settled by netting",
@@ -509,7 +512,7 @@ def self_invoices_csv(entries):
                 f"{entry['gross']:.2f}",
                 f"{entry['fee']:.2f}",
                 f"{entry['fee_vat']:.2f}",
-                f"{entry['net']:.2f}",
+                f"{entry['total']:.2f}",
                 sales_invoice.customer_name(entry),
                 entry["sale_invoice"],
                 entry["fee_invoice"],
@@ -534,9 +537,11 @@ def totals(sale_entries, fee_entries, self_entries=()):
     for entry in sale_entries:
         revenue[entry["currency"]] = revenue.get(entry["currency"], 0) + entry["amount"]
     for entry in self_entries:
-        # The gross, which is what the invoice states. The figure on the bank
-        # statement is the net and is the wrong one to book: see sales_invoice.
-        raised[entry["currency"]] = raised.get(entry["currency"], 0) + entry["gross"]
+        # The invoice total, which is what the documents in `invoices-to-aws/`
+        # state and what the bank paid. This summed `gross` while the invoice
+        # was raised for the gross; after the model changed the heading would
+        # have announced a figure no PDF beneath it carried.
+        raised[entry["currency"]] = raised.get(entry["currency"], 0) + entry["total"]
     for entry in fee_entries:
         fee_totals[entry["currency"]] = fee_totals.get(entry["currency"], 0) + _to_float(entry["fee"])
         # The gross as well as the net, because the schedule lists one invoice
@@ -781,7 +786,12 @@ def build_pack(period, sale_entries, fee_entries, fetch_pdf, self_entries=()):
                     fee_invoice.render(entry),
                 )
             except Exception as error:
+                # Reported, not just logged, for the same reason a failed sales
+                # invoice is: this code is the source of the document, so a
+                # failure here is a bug rather than an absent upstream file, and
+                # a pack that silently drops one looks complete.
                 print(f"{entry['invoice']}: could not render the fee invoice: {error}")
+                missing.append(entry["invoice"])
     return buffer.getvalue(), missing
 
 
@@ -803,8 +813,9 @@ def card(period, sale_entries, fee_entries, figures, missing, unbilled=(), self_
     if sales_invoice.SUPPLIER:
         # Stated even at zero, like the two fee headings: a month in which we
         # raised nothing to AWS is a fact worth reading, and a missing line reads
-        # as a section that was dropped. The gross is the figure, because that is
-        # what the invoice says — the bank received the net.
+        # as a section that was dropped. The figure is the invoice total, which
+        # is also what the bank paid — it was the gross while the invoices were
+        # raised for the gross, and a heading has to agree with its own PDFs.
         body.append(
             f"*Our invoices to AWS:* {_money_list(figures.get('raised') or {})}  "
             f"_({len(self_entries)} raised, in the attached pack)_"
