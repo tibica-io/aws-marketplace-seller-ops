@@ -46,7 +46,7 @@ overrides any single value, which keeps the tests offline.
 | Domains never made a company | `hubspot.skip_domains` | `HUBSPOT_SKIP_DOMAINS` |
 | Invoice issuer / bank block | `invoice.supplier`, `invoice.bank_details` | `INVOICE_SUPPLIER`, `INVOICE_BANK_DETAILS` (pipe-separated) |
 | Invoice number prefix | `invoice.number_prefix` | `INVOICE_NUMBER_PREFIX` |
-| Invoice VAT rate, and whether it is inside the gross | `invoice.vat_rate`, `invoice.vat_inclusive` | `INVOICE_VAT_RATE`, `INVOICE_VAT_INCLUSIVE` |
+| Invoice VAT rate, and whether it is inside the payout | `invoice.vat_rate`, `invoice.vat_inclusive` | `INVOICE_VAT_RATE`, `INVOICE_VAT_INCLUSIVE` |
 | Slack / HubSpot token | Secrets Manager | `SLACK_TOKEN`, `HUBSPOT_TOKEN` |
 
 ## Tests

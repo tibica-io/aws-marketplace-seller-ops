@@ -466,8 +466,15 @@ class TestPack:
             "2026-08", sale_entries, month_end.fees(august_summaries), lambda invoice: None
         )
         names = zipfile.ZipFile(io.BytesIO(payload)).namelist()
-        assert names == ["2026-08-sales.csv", "2026-08-fees.csv"]
+        assert names[:2] == ["2026-08-sales.csv", "2026-08-fees.csv"]
         assert missing == ["EUINEE26-10001", "IINEE26-10002"]
+        # The purchase restatements are rendered from the summaries rather than
+        # fetched, so a month whose documents AWS will not serve still has a
+        # posting document for every fee.
+        assert names[2:] == [
+            "fees-as-purchase-invoices/EUINEE26-10001.pdf",
+            "fees-as-purchase-invoices/IINEE26-10002.pdf",
+        ]
 
     def test_documents_are_filed_by_side(self, august_summaries):
         sale_entries = month_end.sales([sale_row("EUMPIN-1", "09", 400.0)])
@@ -829,16 +836,37 @@ class TestOurInvoicesToAws:
         assert "2026-08-sales.csv" in names, "the schedules still ship"
         assert missing == [raised[0]["number"]]
 
+    def test_a_failed_restatement_is_reported_too(self, fake_feeds, monkeypatch):
+        """Same rule as the sales invoice above: this code is the source of the
+        document, so a failure is a bug rather than an absent upstream file, and
+        a pack that drops one silently looks complete."""
+        fee_entries = [
+            {"invoice": "IINEE26-0000", "date": "2026-08-01", "entity": "", "estonian_vat": False,
+             "currency": "USD", "fee": "1.00", "vat": "0.00", "total": "1.00",
+             "filing_currency": "USD", "filing_total": "1.00", "filing_vat": "0.00",
+             "commercial": "", "agreement": "", "account": ""}
+        ]
+
+        def explode(entry):
+            raise RuntimeError("no font")
+
+        monkeypatch.setattr(month_end.fee_invoice, "render", explode)
+        _, missing = month_end.build_pack(
+            "2026-08", [], fee_entries, lambda invoice: b"%PDF-1.4"
+        )
+        assert missing == ["IINEE26-0000"]
+
     def test_the_card_states_what_we_raised(self, fake_feeds):
         raised = month_end.self_invoices(self.payout(), "2026-08")
         figures = month_end.totals([], [], raised)
-        assert figures["raised"] == {"USD": pytest.approx(1200.0)}
+        assert figures["raised"] == {"USD": pytest.approx(1155.36)}
 
         _, blocks = month_end.card("2026-08", [], [], figures, [], (), raised)
         line = next(
             str(block) for block in blocks if "Our invoices to AWS" in str(block)
         )
-        assert "$1,200.00" in line, "the gross, which is what the invoice says"
+        assert "$1,155.36" in line, "the invoice total, which is what the PDFs say"
+        assert "$1,200.00" not in line, "the gross is a line item, not the total"
         assert "1 raised" in line
 
     def test_a_month_with_none_still_says_so(self, fake_feeds):
@@ -893,7 +921,8 @@ class TestPackCap:
         ]
         raised = [
             dict(number=f"AWS-2026080{n}-aaaa", date="2026-08-01", currency="USD", gross=1.0,
-                 fee=0.0, fee_vat=0.0, net=1.0, vat=0.0, broker="AWS_INC", reference="",
+                 fee=0.0, fee_vat=0.0, net=1.0, taxable=1.0, vat=0.0, total=1.0,
+                 broker="AWS_INC", reference="",
                  bank_trace="", fee_invoice="", sale_invoice="", agreement="", account="",
                  period_start="", period_end="")
             for n in range(3)
@@ -906,3 +935,6 @@ class TestPackCap:
         assert len(pdfs) == 4, pdfs
         assert sum(1 for n in pdfs if n.startswith("fees/")) == 3
         assert sum(1 for n in pdfs if n.startswith("invoices-to-aws/")) == 1
+        # The budget was spent before the restatements, and they are the third
+        # claim on it rather than a fourth exemption from it.
+        assert sum(1 for n in pdfs if n.startswith("fees-as-purchase-invoices/")) == 0

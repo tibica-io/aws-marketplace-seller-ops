@@ -234,15 +234,15 @@ def post_vat_invoices(rows, thread_ts):
 def sales_invoice_comment(invoice):
     """The line that goes with an outgoing invoice PDF.
 
-    States the total and the reconciliation to the bank in one breath, because
-    the gap between them is the whole reason the document exists and the first
-    thing a reader queries.
+    States the sale, what AWS withheld and what the invoice totals, because the
+    gap between the first and the last is the whole reason the document exists
+    and the first thing a reader queries.
 
-    The total rather than the gross, because a configured VAT rate separates the
-    two. Charged inside the gross they stay equal and the reconciliation reads as
-    before; charged on top the total exceeds what AWS disbursed, so the sale is
-    named as well — a line claiming a larger figure was invoiced than the bank
-    settled has to say which is which.
+    The total is the payout, so it matches the bank line without arithmetic. A
+    configured VAT rate is the one case where it does not: charged inside the
+    payout the two stay equal, charged on top the total exceeds what AWS
+    disbursed, and a line claiming a larger figure than the bank settled has to
+    say which is which.
     """
     currency = invoice["currency"]
     gross = formatting.money(f"{invoice['gross']:.2f}", currency)
@@ -255,19 +255,19 @@ def sales_invoice_comment(invoice):
         fee_vat = formatting.money(f"{invoice['fee_vat']:.2f}", currency)
         withheld += f" + {fee_vat} AWS VAT on it"
 
-    invoiced = f"{total} invoiced"
+    invoiced = f"{total} invoiced and received"
     if invoice["vat"]:
         vat = formatting.money(f"{invoice['vat']:.2f}", currency)
-        if invoice["total"] == invoice["gross"]:
-            invoiced += f" incl. {vat} VAT"
+        if invoice["total"] == invoice["net"]:
+            invoiced = f"{total} invoiced and received, incl. {vat} VAT"
         else:
-            invoiced += f" ({gross} sale plus {vat} VAT)"
+            invoiced = f"{total} invoiced ({net} received plus {vat} VAT)"
 
     customer = sales_invoice.customer_name(invoice)
     lines = [
         f"🧾 *Invoice to AWS — {total}*" + (f" · {customer}" if customer else ""),
         f"`{invoice['number']}` · {formatting.day(invoice['date'])} · "
-        f"{invoiced}, less {withheld}, {net} received.",
+        f"{gross} sale less {withheld}, {invoiced}.",
     ]
     if invoice["fee_invoice"]:
         # With the fee invoice's own total, because the two deductions above are

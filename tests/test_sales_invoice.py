@@ -200,68 +200,64 @@ class TestVatTreatment:
     see the module note for why inclusive is the form that reconciles.
     """
 
-    def test_no_vat_is_added_to_the_gross(self):
+    def test_the_total_is_what_the_bank_received(self):
         invoice = one()
         assert invoice["vat"] == 0
-        assert invoice["taxable"] == invoice["total"] == invoice["gross"]
+        assert invoice["taxable"] == invoice["total"] == invoice["net"] == 1155.36
+        assert invoice["gross"] == 1200.00
+
+    def test_the_deductions_explain_the_gap(self):
+        """The three line items have to arrive at the total, or the column lies."""
+        invoice = one()
+        assert invoice["gross"] - invoice["fee"] - invoice["fee_vat"] == invoice["total"]
 
     def test_the_rate_can_be_overridden_without_a_code_change(self, monkeypatch):
         monkeypatch.setattr(sales_invoice, "VAT_RATE", 0.24)
-        assert one()["vat"] == 288.00
+        assert one()["vat"] == 277.29
 
-    def test_an_inclusive_rate_leaves_the_total_at_the_gross(self, monkeypatch):
-        """1,200.00 at 24% is 967.74 + 232.26, and the three still add up."""
+    def test_an_inclusive_rate_leaves_the_total_at_the_net(self, monkeypatch):
+        """1,155.36 at 24% is 931.74 + 223.62, and the three still add up."""
         monkeypatch.setattr(sales_invoice, "VAT_RATE", 0.24)
         monkeypatch.setattr(sales_invoice, "VAT_INCLUSIVE", True)
         invoice = one()
-        assert invoice["taxable"] == 967.74
-        assert invoice["vat"] == 232.26
-        assert invoice["total"] == invoice["gross"] == 1200.00
-        assert invoice["taxable"] + invoice["vat"] == invoice["total"]
+        assert invoice["taxable"] == 931.74
+        assert invoice["vat"] == 223.62
+        assert invoice["total"] == invoice["net"] == 1155.36
+        assert round(invoice["taxable"] + invoice["vat"], 2) == invoice["total"]
 
-    def test_an_inclusive_rate_keeps_the_settlement_reconciling(self, monkeypatch):
-        """The whole argument for inclusive: the bank line still comes out.
+    def test_an_inclusive_rate_keeps_the_total_on_the_bank_line(self, monkeypatch):
+        """The whole argument for inclusive: the invoice still states what arrived.
 
-        Charged on top, the total exceeds what AWS disbursed and the settlement
-        block stops tying to the statement — which is this document's only job.
+        Charged on top, the total exceeds what AWS disbursed, and AWS has no
+        mechanism to settle VAT added after a payout it has already made.
         """
         monkeypatch.setattr(sales_invoice, "VAT_RATE", 0.24)
         monkeypatch.setattr(sales_invoice, "VAT_INCLUSIVE", True)
-        invoice = one()
-        assert invoice["total"] - invoice["fee"] - invoice["fee_vat"] == invoice["net"]
+        assert one()["total"] == one()["net"]
 
     def test_an_exclusive_rate_does_not(self, monkeypatch):
         monkeypatch.setattr(sales_invoice, "VAT_RATE", 0.24)
         monkeypatch.setattr(sales_invoice, "VAT_INCLUSIVE", False)
         invoice = one()
-        assert invoice["taxable"] == 1200.00
-        assert invoice["total"] == 1488.00
-        assert invoice["total"] - invoice["fee"] - invoice["fee_vat"] != invoice["net"]
+        assert invoice["taxable"] == 1155.36
+        assert invoice["total"] == 1432.65
+        assert invoice["total"] != invoice["net"]
 
-    def test_a_charged_eu_note_names_the_establishment_and_where_the_vat_sits(self):
+    def test_a_charged_note_says_where_the_vat_sits(self):
         note = sales_invoice.vat_note("AWS_EUROPE", 0.24, inclusive=True)
-        assert "EE102528066" in note
+        assert "24%" in note
         assert "VAT inclusive" in note
         assert "Article 9a" not in note
 
-    def test_the_customer_is_the_establishment_that_has_the_vat_number(self):
-        """Luxembourg led this block while an Estonian number sat underneath it.
-
-        Reversed, because the name position is a claim about who was supplied and
-        EE102528066 is the only registration AWS states anywhere on its own
-        invoices to us.
-        """
-        block = sales_invoice.CUSTOMERS["AWS_EUROPE"]
-        assert block[0] == "Amazon Web Services EMEA SARL Eesti filiaal"
-        assert any("EE102528066" in line for line in block)
-        assert any("Luxembourg" in line for line in block[1:])
-
-    def test_the_eu_entity_gets_the_deemed_supply_note(self):
+    def test_a_fee_tax_row_does_not_change_the_treatment(self):
+        """An `AWS_EUROPE` payout carries Estonian VAT on AWS's fee. That is
+        AWS's tax on AWS's supply and says nothing about ours."""
         invoice = one()
         assert invoice["broker"] == "AWS_EUROPE"
-        assert "Article 9a" in sales_invoice.VAT_NOTES[invoice["broker"]]
+        assert invoice["fee_vat"] == 8.64
+        assert invoice["vat"] == 0
 
-    def test_the_us_entity_is_out_of_scope_and_has_no_fee_tax(self):
+    def test_the_us_entity_has_no_fee_tax(self):
         us_rows = rows(
             {"broker_id": "AWS_INC", "amount": "-1164.000000"},
             [dict(REVENUE, broker_id="AWS_INC"), dict(FEE, broker_id="AWS_INC")],
@@ -270,11 +266,68 @@ class TestVatTreatment:
         assert invoice["broker"] == "AWS_INC"
         assert invoice["fee_vat"] == 0
         assert invoice["net"] == 1164.00
-        assert "outside the scope" in sales_invoice.VAT_NOTES["AWS_INC"]
 
-    def test_each_entity_is_addressed_as_itself(self):
-        assert "EMEA SARL" in sales_invoice.CUSTOMERS["AWS_EUROPE"][0]
-        assert "Amazon Web Services, Inc." == sales_invoice.CUSTOMERS["AWS_INC"][0]
+
+class TestTheOneCustomer:
+    """Both brokers are invoiced to Amazon Web Services, Inc.
+
+    Three addressees were tried in a week and the bank is what settled it: every
+    payout reaches the Payoneer statement as `Payment from Amazon`, in both
+    currencies and for both brokers, with no entity on the line. The Luxembourg
+    alternative needs a VAT number AWS states nowhere, and an unobtainable
+    number raises no invoices at all.
+    """
+
+    def test_the_eu_broker_is_addressed_to_the_us_entity(self):
+        block = sales_invoice.customer_block("AWS_EUROPE")
+        assert block[0] == "Amazon Web Services, Inc."
+        assert not any("Luxembourg" in line for line in block)
+        assert not any("EE102528066" in line for line in block)
+
+    def test_both_brokers_get_the_same_block_and_the_same_note(self):
+        assert sales_invoice.customer_block("AWS_EUROPE") == sales_invoice.customer_block(
+            "AWS_INC"
+        )
+        assert sales_invoice.vat_note("AWS_EUROPE") == sales_invoice.vat_note("AWS_INC")
+
+    def test_the_ground_is_the_customer_being_outside_the_eu(self):
+        note = sales_invoice.vat_note("AWS_EUROPE")
+        assert note.startswith("VAT 0%")
+        assert "outside the European Union" in note
+        assert "Article 9a" not in note, "that one is about AWS's supply to the buyer"
+
+    def test_an_eu_payout_is_invoiced_at_all(self):
+        """It raised nothing for a day, while the Luxembourg route needed a VAT
+        number that does not exist on any AWS document."""
+        assert len(sales_invoice.invoices_for(rows())) == 1
+
+    def test_the_seattle_address_reaches_the_rendered_document(self):
+        assert b"410 Terry Avenue North" in sales_invoice.render(one())
+
+
+class TestTheSettlementLineFollowsTheRate:
+    """"Settled in full" is only true while the total is the payout.
+
+    A rate charged on top makes the total exceed what AWS disbursed, and AWS
+    has no mechanism to pay VAT added after a payout it already made. The
+    document has to say that rather than claim the bank covered it.
+    """
+
+    def test_a_zero_rate_is_settled_in_full(self):
+        assert b"Settled in full by AWS at source" in sales_invoice.render(one())
+
+    def test_an_inclusive_rate_is_too(self, monkeypatch):
+        monkeypatch.setattr(sales_invoice, "VAT_RATE", 0.24)
+        monkeypatch.setattr(sales_invoice, "VAT_INCLUSIVE", True)
+        assert b"Settled in full by AWS at source" in sales_invoice.render(one())
+
+    def test_an_exclusive_rate_names_what_is_outstanding(self, monkeypatch):
+        monkeypatch.setattr(sales_invoice, "VAT_RATE", 0.24)
+        monkeypatch.setattr(sales_invoice, "VAT_INCLUSIVE", False)
+        document = sales_invoice.render(one())
+        assert b"Settled in full" not in document
+        assert b"1 155,36" in document, "what AWS actually disbursed"
+        assert b"277,29" in document, "the VAT the payout does not cover"
 
 
 class TestCustomerName:
@@ -459,7 +512,7 @@ class TestStableNumbering:
 class TestVatNoteFollowsTheRate:
     def test_a_zero_rated_invoice_says_so(self):
         assert vat_note_for("AWS_EUROPE", 0).startswith("VAT 0%")
-        assert "Article 9a" in vat_note_for("AWS_EUROPE", 0)
+        assert "outside the scope" in vat_note_for("AWS_EUROPE", 0)
 
     def test_a_charged_invoice_does_not_still_claim_zero(self):
         """`InvoiceVatRate` exists for exactly this case, and it was the one
@@ -472,7 +525,7 @@ class TestVatNoteFollowsTheRate:
         monkeypatch.setattr(sales_invoice, "VAT_RATE", 0.24)
         document = sales_invoice.render(one())
         assert b"VAT 0%" not in document
-        assert b"288,00" in document and b"1 488,00" in document
+        assert b"277,29" in document and b"1 432,65" in document
 
 
 def vat_note_for(broker, rate):
