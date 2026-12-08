@@ -492,14 +492,24 @@ def render(invoice):
     page.text(left, y, "Settlement", size=9, font=pdf.BOLD)
     y += 5.5
     withheld = f"{money(invoice['fee'])} {currency} of listing fee"
+    # An `AWS_INC` payout has no VAT on the fee, so the sentence that follows has
+    # one retained amount to describe rather than two. Agreement matters on a
+    # document an accountant reads line by line.
+    retained = (
+        "The retained amount is AWS's own charge to us and is invoiced separately "
+        "by AWS; it is not a reduction of the sale above."
+    )
     if invoice["fee_vat"]:
         withheld += (
             f" and {money(invoice['fee_vat'])} {currency} of AWS's Estonian VAT on that fee"
         )
+        retained = (
+            "The retained amounts are AWS's own charge to us and are invoiced "
+            "separately by AWS; they are not a reduction of the sale above."
+        )
     settlement = (
-        f"AWS paid {money(invoice['net'])} {currency} at source, retaining {withheld}. "
-        "The retained amounts are AWS's own charge to us and are invoiced separately "
-        "by AWS; they are not a reduction of the sale above."
+        f"AWS paid {money(invoice['net'])} {currency} at source, retaining "
+        f"{withheld}. {retained}"
     )
     outstanding = round(invoice["total"] - invoice["gross"], 2)
     if outstanding > 0:
