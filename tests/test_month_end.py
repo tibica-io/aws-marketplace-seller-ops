@@ -859,14 +859,14 @@ class TestOurInvoicesToAws:
     def test_the_card_states_what_we_raised(self, fake_feeds):
         raised = month_end.self_invoices(self.payout(), "2026-08")
         figures = month_end.totals([], [], raised)
-        assert figures["raised"] == {"USD": pytest.approx(1155.36)}
+        assert figures["raised"] == {"USD": pytest.approx(1200.00)}
 
         _, blocks = month_end.card("2026-08", [], [], figures, [], (), raised)
         line = next(
             str(block) for block in blocks if "Our invoices to AWS" in str(block)
         )
-        assert "$1,155.36" in line, "the invoice total, which is what the PDFs say"
-        assert "$1,200.00" not in line, "the gross is a line item, not the total"
+        assert "$1,200.00" in line, "the invoice total, which is what the PDFs say"
+        assert "$1,155.36" not in line, "the payout is the settlement, not the total"
         assert "1 raised" in line
 
     def test_a_month_with_none_still_says_so(self, fake_feeds):

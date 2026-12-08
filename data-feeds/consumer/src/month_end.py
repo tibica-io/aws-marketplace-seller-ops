@@ -492,12 +492,13 @@ def self_invoices_csv(entries):
             # "Gross invoiced" until the invoice stopped being for the gross.
             # The sale, the two deductions and the total are the document's own
             # four lines, in its own order.
-            "Sale, before deductions",
+            "Sale invoiced",
             "Listing fee withheld",
             "VAT on the listing fee withheld",
-            # Two columns rather than one, because a VAT rate charged on top
-            # separates them: the total then exceeds what AWS disbursed, and one
-            # column headed "paid to bank" would state the wrong figure.
+            # A column of its own rather than a repeat of the sale, because a
+            # VAT rate charged on top separates the two. The fee columns beside
+            # it are what AWS retained, not deductions from the sale: they are
+            # AWS's charge to us and carry their own invoice.
             "Invoice total",
             "Paid to bank",
             "Customer",
@@ -543,9 +544,9 @@ def totals(sale_entries, fee_entries, self_entries=()):
         revenue[entry["currency"]] = revenue.get(entry["currency"], 0) + entry["amount"]
     for entry in self_entries:
         # The invoice total, which is what the documents in `invoices-to-aws/`
-        # state and what the bank paid. This summed `gross` while the invoice
-        # was raised for the gross; after the model changed the heading would
-        # have announced a figure no PDF beneath it carried.
+        # state — the sale, not the payout. Reading `gross` instead agrees today
+        # and would stop agreeing the moment a VAT rate is charged on top, which
+        # is a heading announcing a figure no PDF beneath it carries.
         raised[entry["currency"]] = raised.get(entry["currency"], 0) + entry["total"]
     for entry in fee_entries:
         fee_totals[entry["currency"]] = fee_totals.get(entry["currency"], 0) + _to_float(entry["fee"])
@@ -783,6 +784,12 @@ def build_pack(period, sale_entries, fee_entries, fetch_pdf, self_entries=()):
         # They are rendered from the summaries rather than fetched, so a month
         # whose documents AWS no longer serves still gets them. Inside the same
         # budget as everything else: the cap bounds the archive, not one side.
+        #
+        # The accountant marked one *"a copy of the original AWS invoice, you
+        # don't need to send this copy"* on 2026-11-27 and the operator kept
+        # them deliberately. `Restatement of AWS invoice <id>` on every page is
+        # what keeps the two distinguishable; the filename does not, so if this
+        # is ever revisited, that is the thing to change.
         room = max(room - len(list(self_entries)[:room]), 0)
         for entry in fee_entries[:room]:
             try:

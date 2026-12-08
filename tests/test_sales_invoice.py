@@ -200,48 +200,56 @@ class TestVatTreatment:
     see the module note for why inclusive is the form that reconciles.
     """
 
-    def test_the_total_is_what_the_bank_received(self):
+    def test_the_total_is_the_sale_not_the_payout(self):
+        """The accountant's correction of 2026-11-27, in one assertion.
+
+        He books AWS's fee invoice as a purchase invoice, so a negative fee line
+        here would deduct the same 36.00 twice — once against our revenue and
+        once as his purchase. The invoice states the revenue; the settlement
+        block states what AWS retained.
+        """
         invoice = one()
         assert invoice["vat"] == 0
-        assert invoice["taxable"] == invoice["total"] == invoice["net"] == 1155.36
-        assert invoice["gross"] == 1200.00
+        assert invoice["taxable"] == invoice["total"] == invoice["gross"] == 1200.00
+        assert invoice["net"] == 1155.36
 
-    def test_the_deductions_explain_the_gap(self):
-        """The three line items have to arrive at the total, or the column lies."""
+    def test_the_withholding_explains_the_gap_to_the_bank(self):
+        """The total less what AWS retained has to be what arrived, or the
+        settlement block lies about a figure the reader can check."""
         invoice = one()
-        assert invoice["gross"] - invoice["fee"] - invoice["fee_vat"] == invoice["total"]
+        assert invoice["total"] - invoice["fee"] - invoice["fee_vat"] == invoice["net"]
 
     def test_the_rate_can_be_overridden_without_a_code_change(self, monkeypatch):
         monkeypatch.setattr(sales_invoice, "VAT_RATE", 0.24)
-        assert one()["vat"] == 277.29
+        assert one()["vat"] == 288.00
 
-    def test_an_inclusive_rate_leaves_the_total_at_the_net(self, monkeypatch):
-        """1,155.36 at 24% is 931.74 + 223.62, and the three still add up."""
+    def test_an_inclusive_rate_leaves_the_total_at_the_sale(self, monkeypatch):
+        """1,200.00 at 24% is 967.74 + 232.26, and the three still add up."""
         monkeypatch.setattr(sales_invoice, "VAT_RATE", 0.24)
         monkeypatch.setattr(sales_invoice, "VAT_INCLUSIVE", True)
         invoice = one()
-        assert invoice["taxable"] == 931.74
-        assert invoice["vat"] == 223.62
-        assert invoice["total"] == invoice["net"] == 1155.36
+        assert invoice["taxable"] == 967.74
+        assert invoice["vat"] == 232.26
+        assert invoice["total"] == invoice["gross"] == 1200.00
         assert round(invoice["taxable"] + invoice["vat"], 2) == invoice["total"]
 
-    def test_an_inclusive_rate_keeps_the_total_on_the_bank_line(self, monkeypatch):
-        """The whole argument for inclusive: the invoice still states what arrived.
-
-        Charged on top, the total exceeds what AWS disbursed, and AWS has no
-        mechanism to settle VAT added after a payout it has already made.
+    def test_an_inclusive_rate_keeps_the_settlement_reconciling(self, monkeypatch):
+        """The whole argument for inclusive: the withholding still explains the
+        bank line. Charged on top, the total exceeds even the sale, and AWS has
+        no mechanism to settle VAT added after a payout it has already made.
         """
         monkeypatch.setattr(sales_invoice, "VAT_RATE", 0.24)
         monkeypatch.setattr(sales_invoice, "VAT_INCLUSIVE", True)
-        assert one()["total"] == one()["net"]
+        invoice = one()
+        assert invoice["total"] - invoice["fee"] - invoice["fee_vat"] == invoice["net"]
 
     def test_an_exclusive_rate_does_not(self, monkeypatch):
         monkeypatch.setattr(sales_invoice, "VAT_RATE", 0.24)
         monkeypatch.setattr(sales_invoice, "VAT_INCLUSIVE", False)
         invoice = one()
-        assert invoice["taxable"] == 1155.36
-        assert invoice["total"] == 1432.65
-        assert invoice["total"] != invoice["net"]
+        assert invoice["taxable"] == 1200.00
+        assert invoice["total"] == 1488.00
+        assert invoice["total"] != invoice["gross"]
 
     def test_a_charged_note_says_where_the_vat_sits(self):
         note = sales_invoice.vat_note("AWS_EUROPE", 0.24, inclusive=True)
@@ -305,29 +313,45 @@ class TestTheOneCustomer:
         assert b"410 Terry Avenue North" in sales_invoice.render(one())
 
 
-class TestTheSettlementLineFollowsTheRate:
-    """"Settled in full" is only true while the total is the payout.
+class TestTheSettlementBlock:
+    """It is where a 1,200.00 invoice comes down to the 1,155.36 that arrived.
 
-    A rate charged on top makes the total exceed what AWS disbursed, and AWS
-    has no mechanism to pay VAT added after a payout it already made. The
-    document has to say that rather than claim the bank covered it.
+    Once the deductions left the amount column this block is the only thing on
+    the document that explains the bank line, and it has to say whose charge the
+    retained amounts are — the accountant read `Less VAT on the listing fee
+    withheld` as our own VAT, subtracted and then not charged.
     """
 
-    def test_a_zero_rate_is_settled_in_full(self):
-        assert b"Settled in full by AWS at source" in sales_invoice.render(one())
+    def test_it_states_what_aws_paid_and_what_it_kept(self):
+        document = sales_invoice.render(one())
+        assert b"AWS paid 1 155,36 USD at source" in document
+        assert b"retaining 36,00 USD of listing fee" in document
 
-    def test_an_inclusive_rate_is_too(self, monkeypatch):
+    def test_the_retained_amounts_are_named_as_aws_s_own_charge(self):
+        """Not a reduction of the sale: that reading is what produced the
+        duplicate deduction the gross total exists to end."""
+        document = sales_invoice.render(one())
+        assert b"invoiced separately" in document
+        # Matched short of the line break the paragraph wraps at.
+        assert b"not a reduction of the" in document
+
+    def test_the_sale_is_the_only_figure_in_the_amount_column(self):
+        document = sales_invoice.render(one())
+        assert b"Less AWS Marketplace listing fee withheld" not in document
+        assert b"-36,00" not in document
+
+    def test_an_inclusive_rate_leaves_nothing_outstanding(self, monkeypatch):
         monkeypatch.setattr(sales_invoice, "VAT_RATE", 0.24)
         monkeypatch.setattr(sales_invoice, "VAT_INCLUSIVE", True)
-        assert b"Settled in full by AWS at source" in sales_invoice.render(one())
+        assert b"not covered by the payout" not in sales_invoice.render(one())
 
     def test_an_exclusive_rate_names_what_is_outstanding(self, monkeypatch):
         monkeypatch.setattr(sales_invoice, "VAT_RATE", 0.24)
         monkeypatch.setattr(sales_invoice, "VAT_INCLUSIVE", False)
         document = sales_invoice.render(one())
-        assert b"Settled in full" not in document
+        assert b"not covered by the payout" in document
         assert b"1 155,36" in document, "what AWS actually disbursed"
-        assert b"277,29" in document, "the VAT the payout does not cover"
+        assert b"288,00" in document, "the VAT the payout does not cover"
 
 
 class TestCustomerName:
@@ -376,7 +400,7 @@ class TestRenderedDocument:
         assert b"EUINEE26-00000" in sales_invoice.render(one())
 
     def test_the_fee_invoice_carries_its_own_total(self):
-        """The two deductions are the fee and its VAT; the AWS document states
+        """The retained amounts are the fee and its VAT; the AWS document states
         only their sum, so without this the reader adds 36.00 and 8.64 by hand
         to recognise invoice 44.64 — which is what the accountant did, in red."""
         assert b"44,64" in sales_invoice.render(one())
@@ -525,7 +549,7 @@ class TestVatNoteFollowsTheRate:
         monkeypatch.setattr(sales_invoice, "VAT_RATE", 0.24)
         document = sales_invoice.render(one())
         assert b"VAT 0%" not in document
-        assert b"277,29" in document and b"1 432,65" in document
+        assert b"288,00" in document and b"1 488,00" in document
 
 
 def vat_note_for(broker, rate):
