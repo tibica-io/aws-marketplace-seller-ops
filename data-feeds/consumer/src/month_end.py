@@ -79,6 +79,7 @@ import zipfile
 import boto3
 
 import cards
+import fee_invoice
 import feeds
 import formatting
 import invoices
@@ -776,13 +777,33 @@ def build_pack(period, sale_entries, fee_entries, fetch_pdf, self_entries=()):
             except Exception as error:
                 print(f"{invoice['number']}: could not render our invoice: {error}")
                 missing.append(invoice["number"])
-        # **No restatement of the fees.** For a fortnight the pack also carried
-        # `fees-as-purchase-invoices/`, the same charges redrawn in the shape the
-        # books post. The accountant's mark on one of them, 2026-11-27: *"This is
-        # a copy of the original AWS invoice. You don't need to send this copy."*
-        # AWS's own document is the tax document, it is already in `fees/`, and
-        # the copy carried the same filename — two indistinguishable papers for
-        # one charge is how a charge gets booked twice.
+        # The fees again, as purchase invoices. AWS's own documents are already
+        # in `fees/` above and are the tax documents; these restate them in the
+        # shape the books post — supplier, customer, net, VAT, total — because
+        # the netting means no payment ever leaves the bank to anchor the entry.
+        # They are rendered from the summaries rather than fetched, so a month
+        # whose documents AWS no longer serves still gets them. Inside the same
+        # budget as everything else: the cap bounds the archive, not one side.
+        #
+        # The accountant marked one *"a copy of the original AWS invoice, you
+        # don't need to send this copy"* on 2026-11-27 and the operator kept
+        # them deliberately. `Restatement of AWS invoice <id>` on every page is
+        # what keeps the two distinguishable; the filename does not, so if this
+        # is ever revisited, that is the thing to change.
+        room = max(room - len(list(self_entries)[:room]), 0)
+        for entry in fee_entries[:room]:
+            try:
+                archive.writestr(
+                    f"fees-as-purchase-invoices/{fee_invoice.filename(entry)}",
+                    fee_invoice.render(entry),
+                )
+            except Exception as error:
+                # Reported, not just logged, for the same reason a failed sales
+                # invoice is: this code is the source of the document, so a
+                # failure here is a bug rather than an absent upstream file, and
+                # a pack that silently drops one looks complete.
+                print(f"{entry['invoice']}: could not render the fee invoice: {error}")
+                missing.append(entry["invoice"])
     return buffer.getvalue(), missing
 
 

@@ -88,6 +88,7 @@ Stack-specific code:
 | `data-feeds/consumer/src/announce.py` | the consumer's Slack client, `post()`, `upload()` |
 | `data-feeds/consumer/src/month_end.py` | scheduled Lambda: last month's invoices, both sides, with the PDFs |
 | `data-feeds/consumer/src/sales_invoice.py` | our invoice *to* AWS for a payout: the sale as the total, what AWS withheld in the settlement block |
+| `data-feeds/consumer/src/fee_invoice.py` | AWS's listing fee restated as a purchase invoice, for the pack |
 | `data-feeds/consumer/src/pdf.py` | a dependency-free one-page PDF writer, base-14 Helvetica |
 
 Everything outside the two stacks:
@@ -952,20 +953,30 @@ CSV. Safe to rebuild because the number is derived from the payout rather than f
 this reproduces the document that was posted, it does not issue a second one. They are dated by
 the **payout**, not by the sale — `unbilled_sales()` is the same statement from the other end.
 
-**The fees go in once.** `fees/` holds AWS's own invoice documents, which are the tax
-documents, and nothing restates them. For a fortnight the pack also carried
-`fees-as-purchase-invoices/`: the same charges rendered in the shape the books post — AWS as
-supplier, Perfsys as customer, one line, VAT broken out — on the argument that the netting
-leaves no payment to anchor the entry and that an EU fee's Estonian VAT is deductible only
-against a purchase invoice the books hold. Each page said `Restatement of AWS invoice <id>` so
-it could not be mistaken for AWS's own.
+**The fees go in twice, and the second copy is deliberate.** `fees/` holds AWS's own invoice
+documents, which are the tax documents. `fees-as-purchase-invoices/` holds the same charges
+rendered by `fee_invoice.py` in the shape the books post: AWS as supplier, Perfsys as customer,
+one line, VAT broken out, total. The netting means no payment ever leaves the bank to anchor
+that entry, and an EU fee's Estonian VAT is deductible input tax only against a purchase
+invoice the books actually hold.
 
-**The accountant sent one back on 2026-11-27**, marked *"This is a copy of the original AWS
-invoice. You don't need to send this copy."* He has AWS's document, it is already in the pack,
-and the copy carried the same filename — two papers for one charge is how a charge gets booked
-twice, and declaring it on the page does not stop that. `fee_invoice.py` and its tests are
-gone, and `build_pack()` carries a note saying why, so the idea is not rebuilt from the same
-reasoning in a month.
+- **They say what they are.** Each page carries `Restatement of AWS invoice <id>`, because two
+  indistinguishable papers for one charge is how a charge gets booked twice. The AWS document
+  is the one to file; this is the posting document beside it.
+- **They are rendered from `ListInvoiceSummaries`, not fetched**, so a month whose PDFs AWS
+  will no longer serve — anything before 1 June 2025 — still gets one per fee.
+- **The figures are the filing ones.** A fee is billed in one currency and assessed in another:
+  USD 103.47 on the face of `EUINEE26-85580`, EUR 89.28 payable, EUR 17.28 of VAT, and the euro
+  figure is what is reclaimed. `month_end.fees()` has already resolved that pair, so the billed
+  amount is printed underneath as a cross-reference rather than silently dropped.
+- **They share the pack's one document budget** rather than getting an exemption from it, and
+  they are the third claim on it — the cap bounds the archive, not one side of it.
+- **The accountant asked for them to stop and they did not.** His mark on one, 2026-11-27:
+  *"This is a copy of the original AWS invoice. You don't need to send this copy."* The
+  operator kept them on 2026-12-08 — the posting document is worth having even where the tax
+  document is already filed. Worth knowing that the copy carries the *same filename* as AWS's
+  own, one folder away, so the `Restatement of` line on the page is the only thing keeping
+  them apart. That is the thing to change if this is ever revisited.
 
 **A sales invoice is addressed to the buyer, so AWS neither lists it nor hands it over.**
 `ListInvoiceSummaries` returns only documents addressed to this account — listing fees as

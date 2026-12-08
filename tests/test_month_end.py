@@ -468,11 +468,13 @@ class TestPack:
         names = zipfile.ZipFile(io.BytesIO(payload)).namelist()
         assert names[:2] == ["2026-08-sales.csv", "2026-08-fees.csv"]
         assert missing == ["EUINEE26-10001", "IINEE26-10002"]
-        # And nothing else. A restatement of each fee was rendered here for a
-        # fortnight so that a month AWS will not serve still had a posting
-        # document; the accountant sent one back on 2026-11-27 — *"This is a
-        # copy of the original AWS invoice. You don't need to send this copy."*
-        assert names[2:] == []
+        # The purchase restatements are rendered from the summaries rather than
+        # fetched, so a month whose documents AWS will not serve still has a
+        # posting document for every fee.
+        assert names[2:] == [
+            "fees-as-purchase-invoices/EUINEE26-10001.pdf",
+            "fees-as-purchase-invoices/IINEE26-10002.pdf",
+        ]
 
     def test_documents_are_filed_by_side(self, august_summaries):
         sale_entries = month_end.sales([sale_row("EUMPIN-1", "09", 400.0)])
@@ -834,23 +836,25 @@ class TestOurInvoicesToAws:
         assert "2026-08-sales.csv" in names, "the schedules still ship"
         assert missing == [raised[0]["number"]]
 
-    def test_the_fees_are_not_restated_as_our_own_documents(self, fake_feeds):
-        """The accountant's mark on one of them, 2026-11-27: *"This is a copy of
-        the original AWS invoice. You don't need to send this copy."* AWS's own
-        document is the tax document, it is already in `fees/`, and the copy
-        carried the same filename."""
+    def test_a_failed_restatement_is_reported_too(self, fake_feeds, monkeypatch):
+        """Same rule as the sales invoice above: this code is the source of the
+        document, so a failure is a bug rather than an absent upstream file, and
+        a pack that drops one silently looks complete."""
         fee_entries = [
             {"invoice": "IINEE26-0000", "date": "2026-08-01", "entity": "", "estonian_vat": False,
              "currency": "USD", "fee": "1.00", "vat": "0.00", "total": "1.00",
              "filing_currency": "USD", "filing_total": "1.00", "filing_vat": "0.00",
              "commercial": "", "agreement": "", "account": ""}
         ]
-        payload, missing = month_end.build_pack(
+
+        def explode(entry):
+            raise RuntimeError("no font")
+
+        monkeypatch.setattr(month_end.fee_invoice, "render", explode)
+        _, missing = month_end.build_pack(
             "2026-08", [], fee_entries, lambda invoice: b"%PDF-1.4"
         )
-        names = zipfile.ZipFile(io.BytesIO(payload)).namelist()
-        assert names == ["2026-08-sales.csv", "2026-08-fees.csv", "fees/IINEE26-0000.pdf"]
-        assert missing == []
+        assert missing == ["IINEE26-0000"]
 
     def test_the_card_states_what_we_raised(self, fake_feeds):
         raised = month_end.self_invoices(self.payout(), "2026-08")
