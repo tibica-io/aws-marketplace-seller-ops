@@ -87,8 +87,7 @@ Stack-specific code:
 | `data-feeds/consumer/src/watermark.py` | DynamoDB marks, conditional forward-only writes |
 | `data-feeds/consumer/src/announce.py` | the consumer's Slack client, `post()`, `upload()` |
 | `data-feeds/consumer/src/month_end.py` | scheduled Lambda: last month's invoices, both sides, with the PDFs |
-| `data-feeds/consumer/src/sales_invoice.py` | our invoice *to* AWS for a payout: the payout as the total, the sale and the deductions as lines |
-| `data-feeds/consumer/src/fee_invoice.py` | AWS's listing fee restated as a purchase invoice, for the pack |
+| `data-feeds/consumer/src/sales_invoice.py` | our invoice *to* AWS for a payout: the sale as the total, what AWS withheld in the settlement block |
 | `data-feeds/consumer/src/pdf.py` | a dependency-free one-page PDF writer, base-14 Helvetica |
 
 Everything outside the two stacks:
@@ -953,24 +952,20 @@ CSV. Safe to rebuild because the number is derived from the payout rather than f
 this reproduces the document that was posted, it does not issue a second one. They are dated by
 the **payout**, not by the sale — `unbilled_sales()` is the same statement from the other end.
 
-**The fees go in twice, and the second copy is deliberate.** `fees/` holds AWS's own invoice
-documents, which are the tax documents. `fees-as-purchase-invoices/` holds the same charges
-rendered by `fee_invoice.py` in the shape the books post: AWS as supplier, Perfsys as customer,
-one line, VAT broken out, total. The netting means no payment ever leaves the bank to anchor
-that entry, and an EU fee's Estonian VAT is deductible input tax only against a purchase
-invoice the books actually hold.
+**The fees go in once.** `fees/` holds AWS's own invoice documents, which are the tax
+documents, and nothing restates them. For a fortnight the pack also carried
+`fees-as-purchase-invoices/`: the same charges rendered in the shape the books post — AWS as
+supplier, Perfsys as customer, one line, VAT broken out — on the argument that the netting
+leaves no payment to anchor the entry and that an EU fee's Estonian VAT is deductible only
+against a purchase invoice the books hold. Each page said `Restatement of AWS invoice <id>` so
+it could not be mistaken for AWS's own.
 
-- **They say what they are.** Each page carries `Restatement of AWS invoice <id>`, because two
-  indistinguishable papers for one charge is how a charge gets booked twice. The AWS document
-  is the one to file; this is the posting document beside it.
-- **They are rendered from `ListInvoiceSummaries`, not fetched**, so a month whose PDFs AWS
-  will no longer serve — anything before 1 June 2025 — still gets one per fee.
-- **The figures are the filing ones.** A fee is billed in one currency and assessed in another:
-  USD 103.47 on the face of `EUINEE26-85580`, EUR 89.28 payable, EUR 17.28 of VAT, and the euro
-  figure is what is reclaimed. `month_end.fees()` has already resolved that pair, so the billed
-  amount is printed underneath as a cross-reference rather than silently dropped.
-- **They share the pack's one document budget** rather than getting an exemption from it, and
-  they are the third claim on it — the cap bounds the archive, not one side of it.
+**The accountant sent one back on 2026-11-27**, marked *"This is a copy of the original AWS
+invoice. You don't need to send this copy."* He has AWS's document, it is already in the pack,
+and the copy carried the same filename — two papers for one charge is how a charge gets booked
+twice, and declaring it on the page does not stop that. `fee_invoice.py` and its tests are
+gone, and `build_pack()` carries a note saying why, so the idea is not rebuilt from the same
+reasoning in a month.
 
 **A sales invoice is addressed to the buyer, so AWS neither lists it nor hands it over.**
 `ListInvoiceSummaries` returns only documents addressed to this account — listing fees as
@@ -1088,23 +1083,28 @@ statement, and the accountant found what the hand method costs: **28 AWS purchas
 across seven months with no matching payment**, because the netting was never recorded
 anywhere.
 
-**The invoice totals what the bank received, and the deductions are line items.** A USD
-1,155.36 payout is a USD 1,200.00 sale with USD 36.00 of fee and USD 8.64 of VAT on that fee
-withheld at source. All three are on the document — the sale first, the two deductions beneath
-it, the payout as the total — so it matches the bank line without arithmetic and AWS's fee
-invoice is visibly settled by netting rather than left looking unpaid.
+**The invoice totals the sale, and what AWS withheld is the settlement block.** A USD 1,155.36
+payout is a USD 1,200.00 sale with USD 36.00 of fee and USD 8.64 of VAT on that fee withheld at
+source. All three are on the document, but only the sale is in the amount column: the total is
+1,200.00, and the block beneath states what AWS retained, names the fee invoice it settles by
+netting, and comes down to the 1,155.36 the bank received.
 
 ```
-🧾 Invoice to AWS — $1,155.36 · <customer>     ← threaded under the payout card
-   AWS-20260924-88ca · 24 Sep 2026 · $1,200.00 sale less $36.00 listing fee
-   + $8.64 AWS VAT on it, $1,155.36 invoiced and received.
+🧾 Invoice to AWS — $1,200.00 · <customer>     ← threaded under the payout card
+   AWS-20260924-88ca · 24 Sep 2026 · $1,200.00 invoiced; AWS paid $1,155.36
+   after retaining $36.00 listing fee + $8.64 AWS VAT on it.
    Settles listing fee invoice EUINEE26-00000 ($44.64) by netting.
 ```
 
-**This replaced an invoice for the gross on 2026-11-25.** That version put 1,200.00 in the
-total and carried the deductions in a settlement block below it. It reconciled just as well
-arithmetically, and it meant the figure on our invoice never equalled the figure on the bank
-line, which is the first thing anyone matching the two looks at.
+**The deductions were line items for a fortnight and the accountant sent it back.** His mark on
+`AWS-20261002-6035`, 2026-11-27: *"The invoice total should be EUR 1,300.00. The EUR 39.00 AWS
+fee is already recorded separately."* He books AWS's fee invoice as a purchase invoice, so a
+negative fee line here deducts it twice — once against our revenue and once as his purchase.
+Revenue is the gross, the fee is an expense, and the document stating the revenue must not net
+them. Matching our total to the bank line, which is why the deductions moved into the column on
+2026-11-25, bought legibility at the cost of understating turnover; the settlement block buys
+it back for free. **The October 2026 invoices were issued under all three models in a
+fortnight** — gross with an Estonian customer, net with a US one, now gross with a US one.
 
 **There is one customer, Amazon Web Services, Inc., and the bank is why.** Three addressees
 were tried in a week — AWS's issuer footer copied verbatim, the Eesti filiaal, then the SARL
@@ -1160,21 +1160,23 @@ setting is gone and so is the Luxembourg block. See "one customer" above for wha
 | Chosen by | `broker_id` | nothing — it does not vary. `broker_id` still shapes the fee side |
 | Note | Article 9a deemed supply, then Article 44 reverse charge | customer established outside the EU, outside the scope of Estonian VAT |
 | Customer VAT number | `invoice.customer_eu_vat`, required for EU | not needed, setting removed |
-| Invoice total | the gross sale | the payout, so it equals the bank line |
-| Deductions | a settlement block below the total | line items above it |
-| VAT base at a non-zero rate | the gross | the **net**, which is what is now invoiced |
+| Invoice total | the payout, for a fortnight | the gross sale, per the accountant on 2026-11-27 |
+| What AWS withheld | line items above the total | the settlement block, named as AWS's own charge |
+| VAT base at a non-zero rate | the net | the **gross**, which is what is invoiced |
 
 **Both VAT settings still default to off.** A zero rate renders the same figures either way.
 The ruling is the accountant's, and `invoice.vat_inclusive` is the one to set with it — charged
-on top, a 1,155.36 payout invoices 1,432.65 and the total stops matching the bank line, which
-AWS has no mechanism to settle because the payout is already made.
-`test_an_inclusive_rate_keeps_the_total_on_the_bank_line` and the `_does_not` beside it hold
+on top, a 1,200.00 sale invoices 1,488.00 against 1,155.36 received, and the settlement block
+has to declare a balance AWS has no mechanism to pay because the payout is already made.
+`test_an_inclusive_rate_keeps_the_settlement_reconciling` and the `_does_not` beside it hold
 that distinction.
 
 > [!IMPORTANT]
-> **The seven October 2026 invoices and every earlier month went out under the old model** —
-> gross total, Estonian branch or AWS's issuer footer as the customer, Article 9a note. They
-> need reissuing from the current code.
+> **Every month up to and including October 2026 was issued under a superseded model** — and
+> October under three of them inside a fortnight: gross total with an Estonian customer, then
+> a net total, now a gross total with the US customer. Reissue from the current code. The
+> numbers are derived from the payout, so a reissue reproduces the same invoice numbers rather
+> than burning new ones.
 
 **Three lines on the document said the wrong thing, and the accountant's red pen is the
 measurement.** He marked up two October invoices by hand on 2026-11-21. None of the marks is
@@ -1183,8 +1185,8 @@ about a figure — every figure reconciled — and all three are about what a li
 | Line | Was | Is now | What it was read as |
 | :--- | :--- | :--- | :--- |
 | the buyer's invoice id | `AWS invoice: EUMPINBE26-2180` | `AWS reference: … (AWS's invoice to the buyer)` | a document we were withholding — "please send this invoice", monthly, with no answer possible |
-| the withheld fee VAT | `Less VAT on the listing fee withheld` | `Less AWS's Estonian VAT on that fee, withheld` | our own VAT, subtracted and then not charged — which is how he reached "you should charge VAT" |
-| the netting line | `Settles listing fee invoice <id> by netting.` | `Listing fee invoice <id>, total 44,64 USD, settled by netting.` | unmatchable: the two deductions are the fee and its VAT separately, the AWS document states only their sum, so he added 36.00 and 8.64 by hand to find invoice 44.64 |
+| the withheld fee VAT | `Less VAT on the listing fee withheld` | named as AWS's Estonian VAT on AWS's fee, in the settlement block | our own VAT, subtracted and then not charged — which is how he reached "you should charge VAT" |
+| the netting line | `Settles listing fee invoice <id> by netting.` | `Listing fee invoice <id>, total 44,64 USD, settled by netting.` | unmatchable: the retained amounts are the fee and its VAT separately, the AWS document states only their sum, so he added 36.00 and 8.64 by hand to find invoice 44.64 |
 
 `GetInvoicePDF` refuses every `EUMPIN*` — it serves only documents addressed to this account,
 and that one is addressed to the buyer — so the first line can never be satisfied by sending

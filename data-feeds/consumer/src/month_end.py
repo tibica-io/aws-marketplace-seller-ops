@@ -79,7 +79,6 @@ import zipfile
 import boto3
 
 import cards
-import fee_invoice
 import feeds
 import formatting
 import invoices
@@ -492,12 +491,13 @@ def self_invoices_csv(entries):
             # "Gross invoiced" until the invoice stopped being for the gross.
             # The sale, the two deductions and the total are the document's own
             # four lines, in its own order.
-            "Sale, before deductions",
+            "Sale invoiced",
             "Listing fee withheld",
             "VAT on the listing fee withheld",
-            # Two columns rather than one, because a VAT rate charged on top
-            # separates them: the total then exceeds what AWS disbursed, and one
-            # column headed "paid to bank" would state the wrong figure.
+            # A column of its own rather than a repeat of the sale, because a
+            # VAT rate charged on top separates the two. The fee columns beside
+            # it are what AWS retained, not deductions from the sale: they are
+            # AWS's charge to us and carry their own invoice.
             "Invoice total",
             "Paid to bank",
             "Customer",
@@ -543,9 +543,9 @@ def totals(sale_entries, fee_entries, self_entries=()):
         revenue[entry["currency"]] = revenue.get(entry["currency"], 0) + entry["amount"]
     for entry in self_entries:
         # The invoice total, which is what the documents in `invoices-to-aws/`
-        # state and what the bank paid. This summed `gross` while the invoice
-        # was raised for the gross; after the model changed the heading would
-        # have announced a figure no PDF beneath it carried.
+        # state — the sale, not the payout. Reading `gross` instead agrees today
+        # and would stop agreeing the moment a VAT rate is charged on top, which
+        # is a heading announcing a figure no PDF beneath it carries.
         raised[entry["currency"]] = raised.get(entry["currency"], 0) + entry["total"]
     for entry in fee_entries:
         fee_totals[entry["currency"]] = fee_totals.get(entry["currency"], 0) + _to_float(entry["fee"])
@@ -776,27 +776,13 @@ def build_pack(period, sale_entries, fee_entries, fetch_pdf, self_entries=()):
             except Exception as error:
                 print(f"{invoice['number']}: could not render our invoice: {error}")
                 missing.append(invoice["number"])
-        # The fees again, as purchase invoices. AWS's own documents are already
-        # in `fees/` above and are the tax documents; these restate them in the
-        # shape the books post — supplier, customer, net, VAT, total — because
-        # the netting means no payment ever leaves the bank to anchor the entry.
-        # They are rendered from the summaries rather than fetched, so a month
-        # whose documents AWS no longer serves still gets them. Inside the same
-        # budget as everything else: the cap bounds the archive, not one side.
-        room = max(room - len(list(self_entries)[:room]), 0)
-        for entry in fee_entries[:room]:
-            try:
-                archive.writestr(
-                    f"fees-as-purchase-invoices/{fee_invoice.filename(entry)}",
-                    fee_invoice.render(entry),
-                )
-            except Exception as error:
-                # Reported, not just logged, for the same reason a failed sales
-                # invoice is: this code is the source of the document, so a
-                # failure here is a bug rather than an absent upstream file, and
-                # a pack that silently drops one looks complete.
-                print(f"{entry['invoice']}: could not render the fee invoice: {error}")
-                missing.append(entry["invoice"])
+        # **No restatement of the fees.** For a fortnight the pack also carried
+        # `fees-as-purchase-invoices/`, the same charges redrawn in the shape the
+        # books post. The accountant's mark on one of them, 2026-11-27: *"This is
+        # a copy of the original AWS invoice. You don't need to send this copy."*
+        # AWS's own document is the tax document, it is already in `fees/`, and
+        # the copy carried the same filename — two indistinguishable papers for
+        # one charge is how a charge gets booked twice.
     return buffer.getvalue(), missing
 
 

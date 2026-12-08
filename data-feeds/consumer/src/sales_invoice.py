@@ -6,20 +6,22 @@ its listing fee, and bills that fee back separately. Nothing in that chain
 produces the document our own books need — an invoice from us to AWS for what we
 supplied. Until now that was written by hand, monthly, from the bank statement.
 
-**The invoice is for what the bank received, and the deductions are line items.**
+**The invoice is for the gross sale, and what AWS withheld is reconciliation.**
 A payout of USD 1,155.36 is a USD 1,200.00 sale with a USD 36.00 fee and USD 8.64
-of VAT on that fee withheld at source. All three figures are on the document: the
-sale is the first line, the fee and its VAT are negative lines beneath it, and
-the total is the 1,155.36 that actually arrived. So the invoice reconciles to the
-bank statement by construction, and AWS's fee invoice is visibly settled by
-netting rather than left looking unpaid — which is what the accountant found
-across seven months: 28 purchase invoices with no matching payment.
+of VAT on that fee withheld at source. All three figures are on the document, but
+only the sale is in the amount column: the total is 1,200.00, and the settlement
+block states what AWS retained, names the fee invoice that settles by netting,
+and reconciles down to the 1,155.36 the bank received.
 
-**This replaced an invoice for the gross, on 2026-11-25.** That version put
-1,200.00 in the total and carried the deductions in a settlement block below it.
-It reconciled just as well arithmetically, and it meant the figure on our invoice
-never matched the figure on the bank line, which is the first thing anyone
-matching the two looks at.
+**The deductions were line items for a fortnight, and the accountant sent it
+back.** His mark on `AWS-20261002-6035`, on 2026-11-27: *"The invoice total should
+be EUR 1,300.00. The EUR 39.00 AWS fee is already recorded separately."* He books
+AWS's own fee invoice as a purchase invoice, so a negative fee line here deducts
+it a second time — once against our revenue and once as his purchase. Revenue is
+the gross, the fee is an expense, and the two must not be netted on the document
+that states the revenue. Matching our total to the bank line, which is why the
+deductions moved into the column on 2026-11-25, bought legibility at the cost of
+understating turnover; the settlement block buys it back for free.
 
 **There is one customer: Amazon Web Services, Inc.** Three addressees were tried
 in a week — AWS's issuer footer copied verbatim, the Eesti filiaal, then the SARL
@@ -46,8 +48,8 @@ have mis-addressed 40 of 128. The invoice is denominated in whatever currency th
 payout arrived in.
 
 `VAT_RATE` and `VAT_INCLUSIVE` remain for a determination that charges Estonian
-VAT on these supplies after all. They apply to the **net** total, which is the
-consideration now invoiced, and both default to off.
+VAT on these supplies after all. They apply to the **gross**, which is the
+consideration invoiced, and both default to off.
 
 **The number is derived from the payout alone**, not from a counter. A counter
 would have to be the only allocator of invoice numbers, and it is not — invoices
@@ -154,30 +156,35 @@ VAT_NOTE = (
 )
 
 
-def vat_amounts(net, rate=None, inclusive=None):
+def vat_amounts(gross, rate=None, inclusive=None):
     """`(taxable, vat, total)` for the amount invoiced — the figures the PDF prints.
 
-    `net` is what AWS actually disbursed, which is the consideration this invoice
-    is for. What a rate moves is which side of it the tax sits on:
+    `gross` is the sale, which is the consideration this invoice is for. What a
+    rate moves is which side of it the tax sits on:
 
-    - inclusive: the net already contains the VAT, so the taxable amount is
-      `net / (1 + rate)` and the total stays the net. 1,155.36 at 24% is
-      931.74 plus 223.62.
-    - exclusive: the VAT is added, so the taxable amount is the net and the total
-      exceeds what AWS paid. 1,155.36 at 24% is 1,155.36 plus 277.29.
+    - inclusive: the sale already contains the VAT, so the taxable amount is
+      `gross / (1 + rate)` and the total stays the gross. 1,200.00 at 24% is
+      967.74 plus 232.26.
+    - exclusive: the VAT is added, so the taxable amount is the gross and the
+      total exceeds the sale. 1,200.00 at 24% is 1,200.00 plus 288.00.
 
-    At a zero rate the two agree and both return the net untouched, which is the
-    state every environment is in until a determination says otherwise.
+    Inclusive is still the form that keeps the settlement block reconciling: AWS
+    pays the sale less its fee and has no mechanism to settle VAT added
+    afterwards, so an exclusive rate leaves a balance the payout does not cover
+    and the block has to say so.
+
+    At a zero rate the two agree and both return the gross untouched, which is
+    the state every environment is in until a determination says otherwise.
     """
     rate = VAT_RATE if rate is None else rate
     inclusive = VAT_INCLUSIVE if inclusive is None else inclusive
     if not rate:
-        return net, 0.0, net
+        return gross, 0.0, gross
     if inclusive:
-        vat = round(net - net / (1 + rate), 2)
-        return round(net - vat, 2), vat, net
-    vat = round(net * rate, 2)
-    return net, vat, round(net + vat, 2)
+        vat = round(gross - gross / (1 + rate), 2)
+        return round(gross - vat, 2), vat, gross
+    vat = round(gross * rate, 2)
+    return gross, vat, round(gross + vat, 2)
 
 
 def vat_note(broker=None, rate=None, inclusive=None):
@@ -309,10 +316,10 @@ def invoice_from(parent, children):
         {},
     )
 
-    # Computed from the net, which is what this invoice is for. `gross` and the
-    # two deductions are still carried, because they are the line items that
-    # explain how the total was arrived at.
-    taxable, vat, total = vat_amounts(net)
+    # Computed from the gross, which is what this invoice is for. `net` and the
+    # two deductions are still carried, because they are what the settlement
+    # block reconciles the total down to.
+    taxable, vat, total = vat_amounts(gross)
 
     return {
         "number": number_for(date, parent),
@@ -432,10 +439,11 @@ def render(invoice):
     page.rule(left, y, right)
     y += 6.5
 
-    # The gross sale, which the deductions below subtract from. A non-zero rate
-    # is the one case where the column does not then add to the total — the
-    # taxable amount is printed again under the rule, where it does.
-    page.text_right(right, y, money(invoice["gross"]), size=10)
+    # The sale, and the only figure in this column: what AWS withheld belongs in
+    # the settlement block, not here. A non-zero rate is the one case where the
+    # column does not equal the total — the taxable amount is printed again
+    # under the rule, where it does.
+    page.text_right(right, y, money(invoice["taxable"]), size=10)
     # Wrapped short of the amount column so a longer description can never run
     # into the figure beside it.
     y = page.paragraph(left, y, DESCRIPTION, right - left - 35, size=10, leading=5)
@@ -457,19 +465,6 @@ def render(invoice):
         y += 4.4
     y += 3
 
-    # The deductions are line items rather than a reconciliation printed below
-    # the total, so the total is the figure on the bank statement. AWS withholds
-    # both at source: they are shown here because they are what the gross was
-    # reduced by, and the fee invoice they settle is named under the totals.
-    page.text(left, y, "Less AWS Marketplace listing fee withheld", size=10)
-    page.text_right(right, y, f"-{money(invoice['fee'])}", size=10)
-    y += 5.5
-    if invoice["fee_vat"]:
-        page.text(left, y, "Less AWS's Estonian VAT on that fee, withheld", size=10)
-        page.text_right(right, y, f"-{money(invoice['fee_vat'])}", size=10)
-        y += 5.5
-    y += 1
-
     page.rule(left, y, right)
     y += 6
     if invoice["vat"]:
@@ -486,37 +481,38 @@ def render(invoice):
     y = page.paragraph(left, y, vat_note(invoice["broker"]), right - left, size=8.5)
     y += 6
 
-    # Normally no arithmetic here: the deductions are line items above and the
-    # total is already the figure that reached the bank, leaving the references
-    # a reader needs to match this against AWS's documents and the bank line.
+    # This is where the total comes down to the bank line. The invoice states the
+    # sale, because that is the revenue and the fee is a separate expense on
+    # AWS's own invoice; the reader still needs to see why a 1,300.00 invoice
+    # arrived as 1,261.00, and these two sentences are that.
     #
-    # A VAT rate charged *on top* is the exception and has to say so. The total
-    # then exceeds the payout by the VAT, so "settled in full" would be a claim
-    # the bank statement contradicts — the same branch the Slack comment makes.
+    # A VAT rate charged *on top* is the exception. The total then exceeds even
+    # the gross, so the withholding alone no longer explains the difference and
+    # the balance has to be stated — the same branch the Slack comment makes.
     page.text(left, y, "Settlement", size=9, font=pdf.BOLD)
     y += 5.5
-    outstanding = round(invoice["total"] - invoice["net"], 2)
+    withheld = f"{money(invoice['fee'])} {currency} of listing fee"
+    if invoice["fee_vat"]:
+        withheld += (
+            f" and {money(invoice['fee_vat'])} {currency} of AWS's Estonian VAT on that fee"
+        )
+    settlement = (
+        f"AWS paid {money(invoice['net'])} {currency} at source, retaining {withheld}. "
+        "The retained amounts are AWS's own charge to us and are invoiced separately "
+        "by AWS; they are not a reduction of the sale above."
+    )
+    outstanding = round(invoice["total"] - invoice["gross"], 2)
     if outstanding > 0:
-        y = page.paragraph(
-            left,
-            y,
-            f"AWS settled {money(invoice['net'])} {currency} at source, net of the "
-            f"deductions above. The remaining {money(outstanding)} {currency} of VAT "
-            "is not covered by the payout.",
-            right - left,
-            size=9,
-            leading=4.6,
+        settlement += (
+            f" The {money(outstanding)} {currency} of VAT added above is not covered "
+            "by the payout."
         )
-        y += 1.2
-    else:
-        page.text(
-            left, y, "Settled in full by AWS at source, net of the deductions above.", size=9
-        )
-        y += 5.8
+    y = page.paragraph(left, y, settlement, right - left, size=9, leading=4.6)
+    y += 1.2
 
     settled = []
     if invoice["fee_invoice"]:
-        # With its own total, because the two deductions above are the fee and
+        # With its own total, because the retained amounts above are the fee and
         # its VAT separately and the AWS document states only their sum. Without
         # it the reader has to add 12.00 and 2.88 to recognise invoice 14.88 —
         # which the accountant did by hand, in red, before asking which document
