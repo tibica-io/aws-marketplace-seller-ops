@@ -335,6 +335,18 @@ class TestTheSettlementBlock:
         # Matched short of the line break the paragraph wraps at.
         assert b"not a reduction of the" in document
 
+    def test_one_retained_amount_reads_as_one(self):
+        """An `AWS_INC` payout has no VAT on the fee, so the sentence has a
+        single amount to describe. Agreement matters on a document someone
+        reads line by line and marks up by hand."""
+        us_rows = rows(
+            {"broker_id": "AWS_INC", "amount": "-1164.000000"},
+            [dict(REVENUE, broker_id="AWS_INC"), dict(FEE, broker_id="AWS_INC")],
+        )
+        document = sales_invoice.render(sales_invoice.invoices_for(us_rows)[0])
+        assert b"The retained amount is AWS's own charge" in document
+        assert b"retained amounts are" not in document
+
     def test_the_sale_is_the_only_figure_in_the_amount_column(self):
         document = sales_invoice.render(one())
         assert b"Less AWS Marketplace listing fee withheld" not in document
