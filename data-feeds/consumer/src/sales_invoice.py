@@ -34,7 +34,7 @@ being outside the EU, and the supply is outside the scope of Estonian VAT.
 
 The alternative was the SARL in Luxembourg with an Article 44 reverse charge, and
 it is undeliverable rather than wrong: a reverse charge has to name the customer's
-VAT number, AWS states that number on nothing it sends us — `EUINEE26-85580`
+VAT number, AWS states that number on nothing it sends us — `EUINEE26-10005`
 carries only the Estonian branch's `EE102528066` — and an unobtainable number
 raises no invoices at all. Evidence does point the other way: AWS's fee invoices
 for the 36 `AWS_EUROPE` payouts are issued by the Estonian branch and charge 24%

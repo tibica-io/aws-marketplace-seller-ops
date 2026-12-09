@@ -645,8 +645,8 @@ def _disbursement_card(parent, children):
     # Both payout identifiers, in code spans so either can be copied with one
     # double-click into a bank reconciliation.
     #
-    # `bank_trace_id` is the one that matches a statement line (`6022252K0025`,
-    # `IA009924239815`) and is present on every *settled* payout — AWS fills it
+    # `bank_trace_id` is the one that matches a statement line (`6000000K0000`,
+    # `IA000000000000`) and is present on every *settled* payout — AWS fills it
     # in when the transfer clears, so the newest rows carry none yet;
     # `disbursement_reference_number` is AWS's own reference and is absent on the
     # 21 payouts before 2025-09. Neither exists anywhere else: a COLLECTED or
