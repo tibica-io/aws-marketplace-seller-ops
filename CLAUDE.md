@@ -347,8 +347,8 @@ double-click:
 
 | Field | Coverage | Shape | Use |
 | :--- | :--- | :--- | :--- |
-| `bank_trace_id` | 112 of 112 **settled** payouts, but blank on the newest | `6022252K0025`, `IA009924239815` | matches the bank statement line |
-| `disbursement_reference_number` | 91 of 112 | `DASIKSR2N5SELOD` | AWS's own reference |
+| `bank_trace_id` | 112 of 112 **settled** payouts, but blank on the newest | `6000000K0000`, `IA000000000000` | matches the bank statement line |
+| `disbursement_reference_number` | 91 of 112 | `DAS0000000000000` | AWS's own reference |
 
 The 21 payouts with no reference number all predate 2025-09; every payout from 2025-09-10 onward
 carries a reference. Prefer `bank_trace_id` when only one can be shown.
@@ -966,7 +966,7 @@ invoice the books actually hold.
 - **They are rendered from `ListInvoiceSummaries`, not fetched**, so a month whose PDFs AWS
   will no longer serve — anything before 1 June 2025 — still gets one per fee.
 - **The figures are the filing ones.** A fee is billed in one currency and assessed in another:
-  USD 103.47 on the face of `EUINEE26-85580`, EUR 89.28 payable, EUR 17.28 of VAT, and the euro
+  USD 103.47 on the face of `EUINEE26-10005`, EUR 89.28 payable, EUR 17.28 of VAT, and the euro
   figure is what is reclaimed. `month_end.fees()` has already resolved that pair, so the billed
   amount is printed underneath as a cross-reference rather than silently dropped.
 - **They share the pack's one document budget** rather than getting an exemption from it, and
@@ -1128,7 +1128,7 @@ counterparty being outside the EU, and the supply is outside the scope of Estoni
 
 The Luxembourg route with an Article 44 reverse charge is **undeliverable rather than wrong**:
 a reverse charge has to name the customer's VAT number, and AWS states its Luxembourg number
-on nothing it sends us — `EUINEE26-85580` carries only the branch's `EE102528066`. An
+on nothing it sends us — `EUINEE26-10005` carries only the branch's `EE102528066`. An
 unobtainable number raises no invoices at all. The evidence pointing the other way is real and
 unresolved: AWS's fee invoices for the 36 `AWS_EUROPE` payouts are issued by the Estonian
 branch and charge 24% Estonian VAT. That is a question for the accountant.
@@ -1195,7 +1195,7 @@ about a figure — every figure reconciled — and all three are about what a li
 
 | Line | Was | Is now | What it was read as |
 | :--- | :--- | :--- | :--- |
-| the buyer's invoice id | `AWS invoice: EUMPINBE26-2180` | `AWS reference: … (AWS's invoice to the buyer)` | a document we were withholding — "please send this invoice", monthly, with no answer possible |
+| the buyer's invoice id | `AWS invoice: EUMPINXX26-0007` | `AWS reference: … (AWS's invoice to the buyer)` | a document we were withholding — "please send this invoice", monthly, with no answer possible |
 | the withheld fee VAT | `Less VAT on the listing fee withheld` | named as AWS's Estonian VAT on AWS's fee, in the settlement block | our own VAT, subtracted and then not charged — which is how he reached "you should charge VAT" |
 | the netting line | `Settles listing fee invoice <id> by netting.` | `Listing fee invoice <id>, total 44,64 USD, settled by netting.` | unmatchable: the retained amounts are the fee and its VAT separately, the AWS document states only their sum, so he added 36.00 and 8.64 by hand to find invoice 44.64 |
 
