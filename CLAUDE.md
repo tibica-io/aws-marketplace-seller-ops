@@ -533,6 +533,7 @@ arrives. Observed mapping:
 | `aws.agreement-marketplace` | `Purchase Agreement Ending - Proposer` | `⏳ Customer subscription ending soon` |
 | `aws.agreement-marketplace` | `Purchase Agreement Ending - Acceptor` | `⏳ Our own subscription ending soon` |
 | `aws.marketplacecatalog` | `Offer Released` | `🏷️ Offer released` |
+| `aws.agreement-marketplace` | `Purchase Agreement Buyer Eligibility Updated - Manufacturer` | **nothing** — `SILENT_DETAIL_TYPES`, see below |
 | `aws.discovery-marketplace` | `AI Insight Published` | `ℹ️` generic — carries no useful detail |
 | `aws.marketplacecatalog`, `aws.metering-marketplace`, `aws.agreement-marketplace` | `AWS API Call via CloudTrail` | `🛠 Marketplace API write: <name>` |
 
@@ -554,6 +555,51 @@ AWS **started sending `product` on `Purchase Agreement Created` on 2026-09-07**:
 events from 9–23 Aug have no `product` key, all 4 from 7 Sep onwards have `id` + `title`.
 `Purchase Agreement Ended` still carries none, so that card correctly shows no product. Expect
 more of this — re-check the log group when a card looks thinner than the payload.
+
+**A product arrives as an id alone often enough to matter, and the lookup handles that
+already.** `lookups.product_title()` indexes `ProductFeed_V1` by `product_id` *as well as* by
+`product_code`, so a `prod-…` resolves exactly as a code does — but `event_product()` passed
+only the code, so an event carrying `product.id` and nothing else printed a bare `prod-…` next
+to a sale card naming the same product in the same second. Try the title, then the code, then
+the id.
+
+### One agreement, one thread
+
+**A purchase is a burst, and the channel used to show it as unrelated top-level cards.** The
+sale, the buyer's eligibility level, the licence that provisions it and an `Ending` warning a
+day later all name one `agreement_id`. The pointer table that fixes it has existed since the
+cross-pipeline work — the events stack wrote `event_cards` on every card and then never read
+its own table. It does now: a card replies to whatever already announced its agreement.
+
+Measured over all 131 events in `/aws/events/…-events`:
+
+| | |
+| :--- | :--- |
+| events carrying an agreement id | 88 of 131, across 32 agreements |
+| agreements emitting more than one event | 24 |
+| gaps inside a burst | 1–80 s, two bursts reaching 25 h |
+| replayed through the handler | **131 events → 75 top-level messages**, 52 threaded, 4 withheld |
+
+- **Four of those 24 bursts contain a same-second pair and cannot be threaded.** Two
+  invocations both read the pointer before either writes it, so both post top-level. Ordering
+  them means claiming the thread *before* posting and making the loser poll DynamoDB for the
+  winner's `ts` — a wait in front of a notification, for a residue that is twin
+  `Created - Proposer`/`- Acceptor` cards restating each other. Not built, deliberately.
+- **The pointer records the thread's root, never the reply's own `ts`.** `anchor = thread_ts or
+  ts` in the handler. Pointing at a reply would make the next card in the burst a reply to a
+  reply, and would leave the next morning's feed rows hanging off the licence update instead of
+  off the sale a reader remembers.
+- **An event with no agreement is not threaded.** `Offer Released` and the CloudTrail writes get
+  none: an offer edit is not part of one subscription's story, and a change set outcome already
+  threads under its own submission card, which still takes precedence.
+- **`SILENT_DETAIL_TYPES` is the events stack's `SILENT_FEEDS`.** `Purchase Agreement Buyer
+  Eligibility Updated - Manufacturer` lands in the same second as the sale and restates it line
+  for line — customer, domain, product, offer, agreement — while the only thing it adds,
+  `eligibilityLevel`, is a level nobody acts on. It is also the card that ties with the sale for
+  the thread root. Logged, never posted: the log group stays authoritative about what AWS sends.
+  Promote it to `FORMATTERS` if the level ever starts mattering.
+- The log group now also holds `Listing Available` and `Private Offer Available`, both unmapped
+  and both rendering through `format_generic()`. Promote them if they turn out to matter.
 
 **A `Domain:` line carries the email domain** (`lookups.customer_domain()`) — for the ~46% of
 accounts with no `company_name`, the only human-readable identifier there is. It is a details
@@ -1560,9 +1606,13 @@ expects. Note this posts to the live channel.
 
 - **No digest.** Feeds with nothing new are silent rather than rolled into a daily summary, so
   a completely quiet channel is indistinguishable from a broken pipeline without checking logs.
-- **Related events are not collapsed** (renewal triple, changeset pairs). The cross-pipeline
-  duplicate is fixed for the lifecycle feeds — see "Linking the two pipelines" — and cannot be
-  fixed for the money feeds, which have no antecedent event to thread under.
+- **Related events are grouped but not collapsed.** A burst now threads under the card that
+  opened its agreement — see "One agreement, one thread" — so a renewal triple is one item
+  rather than three, but it is still three messages, and `reply_broadcast` means all three
+  reach the channel. Collapsing them into a single edited card would need the whole burst in
+  one invocation, which EventBridge does not offer. The cross-pipeline duplicate is fixed for
+  the lifecycle feeds — see "Linking the two pipelines" — and cannot be fixed for the money
+  feeds, which have no antecedent event to thread under.
 - **No per-resource portal deep links.** The Management Portal now redirects to the unified
   Partner Central console and no per-offer/agreement URL pattern is documented, so messages
   carry full pasteable ids plus one link to `PORTAL_URL`. If a real deep-link pattern is

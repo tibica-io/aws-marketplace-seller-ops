@@ -1,0 +1,250 @@
+"""One agreement is one thread.
+
+A single purchase emits a burst of events seconds apart — the sale, the buyer's
+eligibility level, the licence that provisions it — and the channel showed them
+as three unrelated top-level cards that happened to share an id. The events stack
+had written `event_cards` since the day it was built, purely so the data feeds
+consumer could thread the next morning's rows; it never read its own table.
+
+Measured over all 131 events in the log group: 88 carry an agreement id across 32
+agreements, 24 of which emit more than one event, at gaps of 1–80 s and twice at
+25 h. So the pointer the first card writes is always there for the rest — except
+in the four bursts containing a same-second pair, which no read-then-write can
+order and which this does not pretend to fix.
+"""
+
+import copy
+
+import events_handler as handler
+import pytest
+
+AGREEMENT = "agmt-example000000007"
+
+CREATED = {
+    "detail-type": "Purchase Agreement Created - Proposer",
+    "source": "aws.agreement-marketplace",
+    "time": "2026-12-11T12:20:45Z",
+    "resources": [f"arn:aws:aws-marketplace::aws:agreement:{AGREEMENT}"],
+    "detail": {
+        "agreement": {"id": AGREEMENT, "acceptanceTime": "2026-12-11T12:20:35.416Z",
+                      "endTime": "2027-02-11T12:20:35.416Z", "intent": "NEW",
+                      "status": "ACTIVE"},
+        "acceptor": {"accountId": "000000000001"},
+        "proposer": {"name": "Seller OU", "accountId": "000000000042"},
+        "offer": {"name": "Example Private Offer", "id": "offer-example000001"},
+        "product": {"title": "Example Hosting Product", "id": "prod-example0000001"},
+        "catalog": "AWSMarketplace",
+    },
+}
+
+# The type that arrived unannounced on 2026-12-09 and ties with the sale to the
+# second. It carries an id-only product, no title and no code.
+ELIGIBILITY = {
+    "detail-type": "Purchase Agreement Buyer Eligibility Updated - Manufacturer",
+    "source": "aws.agreement-marketplace",
+    "time": "2026-12-11T12:20:45Z",
+    "resources": [f"arn:aws:aws-marketplace::aws:agreement:{AGREEMENT}"],
+    "detail": {
+        "agreement": {"id": AGREEMENT},
+        "acceptor": {"accountId": "000000000001"},
+        "offer": {"id": "offer-example000001"},
+        "product": {"id": "prod-example0000001"},
+        "eligibilityLevel": {"previousLevel": "", "level": "ESTABLISHED",
+                             "updatedAt": "2026-12-11T12:20:44.449Z"},
+        "catalog": "AWSMarketplace",
+    },
+}
+
+LICENSE = {
+    "detail-type": "License Updated - Manufacturer",
+    "source": "aws.agreement-marketplace",
+    "time": "2026-12-11T12:21:30Z",
+    "resources": [f"arn:aws:aws-marketplace::aws:agreement:{AGREEMENT}"],
+    "detail": {
+        "agreement": {"id": AGREEMENT},
+        "acceptor": {"accountId": "000000000001"},
+        "offer": {"id": "offer-example000001"},
+        "product": {"code": "examplecode0000000000001", "id": "prod-example0000001"},
+        "license": {"arn": "arn:aws:license-manager::000000000000:license:l-example"},
+        "catalog": "AWSMarketplace",
+    },
+}
+
+# A day later, and the far end of the measured range: two bursts span 25 h.
+ENDING = {
+    "detail-type": "Purchase Agreement Ending - Proposer",
+    "source": "aws.agreement-marketplace",
+    "time": "2026-12-12T13:20:45Z",
+    "resources": [f"arn:aws:aws-marketplace::aws:agreement:{AGREEMENT}"],
+    "detail": {
+        "agreement": {"id": AGREEMENT, "endTime": "2027-02-11T12:20:35.416Z",
+                      "status": "ACTIVE"},
+        "acceptor": {"accountId": "000000000001"},
+        "offer": {"id": "offer-example000001"},
+        "catalog": "AWSMarketplace",
+    },
+}
+
+OFFER_RELEASED = {
+    "detail-type": "Offer Released",
+    "source": "aws.marketplacecatalog",
+    "time": "2026-12-11T09:00:00Z",
+    "resources": ["arn:aws:aws-marketplace:us-east-1::offer/offer-example000001"],
+    "detail": {"catalog": "AWSMarketplace"},
+}
+
+
+@pytest.fixture
+def rig(monkeypatch, fake_feeds):
+    """Capture posts and stand in for the pointer table, touching no service."""
+    state = {"posts": [], "pointers": {}}
+
+    def post(fallback, blocks, thread_ts=None):
+        state["posts"].append(
+            {"fallback": fallback, "blocks": blocks,
+             "thread_ts": thread_ts, "broadcast": bool(thread_ts)}
+        )
+        return f"ts-{len(state['posts'])}"
+
+    def remember(kind, identifier, thread_ts, note=""):
+        state["pointers"][f"{kind}#{identifier}"] = thread_ts
+        return True
+
+    monkeypatch.setattr(handler, "post", post)
+    monkeypatch.setattr(handler.event_cards, "remember", remember)
+    monkeypatch.setattr(
+        handler.event_cards,
+        "thread_for",
+        lambda kind, identifier: state["pointers"].get(f"{kind}#{identifier}", ""),
+    )
+    monkeypatch.setattr(handler.change_sets, "thread_for", lambda cs_id: "")
+    # The CRM is exercised in its own suite and runs after the card either way.
+    monkeypatch.setattr(handler, "sync_company", lambda event: None)
+    return state
+
+
+class TestOneAgreementOneThread:
+    def test_the_sale_opens_the_thread(self, rig):
+        handler.handler(CREATED, None)
+        assert rig["posts"][0]["thread_ts"] is None
+
+    def test_the_licence_replies_to_the_sale(self, rig):
+        """45 s apart in the measured burst, and three unrelated cards before."""
+        handler.handler(CREATED, None)
+        handler.handler(LICENSE, None)
+
+        sale, licence = rig["posts"]
+        assert licence["thread_ts"] == "ts-1", "the licence floated free of its sale"
+
+    def test_a_warning_a_day_later_still_lands_in_the_thread(self, rig):
+        """The pointer's 30-day TTL covers the 25 h bursts in the log group."""
+        handler.handler(CREATED, None)
+        handler.handler(ENDING, None)
+
+        assert rig["posts"][1]["thread_ts"] == "ts-1"
+
+    def test_every_reply_is_also_sent_to_the_channel(self, rig):
+        """Threading groups a burst; it must not hide half of it. These threads
+        hang off cards hours to a day old and nobody scrolls back to open one."""
+        handler.handler(CREATED, None)
+        handler.handler(LICENSE, None)
+
+        assert rig["posts"][1]["broadcast"] is True
+
+    def test_the_pointer_stays_on_the_root(self, rig):
+        """Not on the reply. A pointer at a reply would make the next card in the
+        burst a reply to a reply, and would leave tomorrow's feed rows hanging off
+        the licence update rather than off the sale a reader remembers."""
+        handler.handler(CREATED, None)
+        handler.handler(LICENSE, None)
+
+        assert rig["pointers"][f"agreement#{AGREEMENT}"] == "ts-1"
+        assert rig["pointers"]["account#000000000001"] == "ts-1"
+
+    def test_a_third_card_still_answers_the_sale(self, rig):
+        handler.handler(CREATED, None)
+        handler.handler(LICENSE, None)
+        handler.handler(ENDING, None)
+
+        assert [post["thread_ts"] for post in rig["posts"]] == [None, "ts-1", "ts-1"]
+
+    def test_an_event_with_no_agreement_posts_top_level(self, rig):
+        """An offer release is not part of any one subscription's story."""
+        handler.handler(CREATED, None)
+        handler.handler(OFFER_RELEASED, None)
+
+        assert rig["posts"][1]["thread_ts"] is None
+
+    def test_a_different_agreement_opens_its_own_thread(self, rig):
+        other = copy.deepcopy(CREATED)
+        other["detail"]["agreement"]["id"] = "agmt-example000000008"
+        other["resources"] = ["arn:aws:aws-marketplace::aws:agreement:agmt-example000000008"]
+
+        handler.handler(CREATED, None)
+        handler.handler(other, None)
+
+        assert rig["posts"][1]["thread_ts"] is None
+
+
+class TestEligibilityIsSilent:
+    def test_it_posts_nothing(self, rig):
+        """It lands in the same second as the sale and restates it line for line;
+        the one fact it adds is a level nobody acts on."""
+        handler.handler(ELIGIBILITY, None)
+
+        assert rig["posts"] == []
+
+    def test_it_does_not_claim_the_thread(self, rig):
+        """It used to tie with the sale for the pointer, which decided by luck
+        whether the burst hung off the sale or off the eligibility card."""
+        handler.handler(ELIGIBILITY, None)
+        handler.handler(CREATED, None)
+        handler.handler(LICENSE, None)
+
+        assert rig["pointers"][f"agreement#{AGREEMENT}"] == "ts-1"
+        assert rig["posts"][1]["thread_ts"] == "ts-1"
+
+    def test_the_invocation_still_succeeds(self, rig):
+        """EventBridge retries a non-200, which would be a loop over an event we
+        deliberately do not post."""
+        assert handler.handler(ELIGIBILITY, None)["statusCode"] == 200
+
+
+class TestIdOnlyProduct:
+    def test_an_id_resolves_to_a_title(self, fake_feeds):
+        """`lookups.product_title()` indexes ProductFeed by `product_id` as well
+        as by `product_code`. Reading only the code is why a card printed a bare
+        `prod-…` beside a sale card naming the same product in the same second."""
+        result = handler.event_product({"product": {"id": "prod-example0000001"}})
+
+        assert "Example Hosting Product" in result
+        assert "`prod-example0000001`" in result
+
+    def test_an_unknown_id_is_still_shown_in_full(self, fake_feeds):
+        """A truncated id cannot be pasted anywhere."""
+        assert handler.event_product(
+            {"product": {"id": "prod-unknown00000001"}}
+        ) == "`prod-unknown00000001`"
+
+
+class TestGenericCard:
+    def test_it_does_not_print_the_agreement_id_twice(self, fake_feeds):
+        """`trace()` already puts it in the footer, and no mapped formatter
+        repeats it on a line of its own."""
+        unmapped = copy.deepcopy(ELIGIBILITY)
+        unmapped["detail-type"] = "Purchase Agreement Advisory Issued - Manufacturer"
+
+        _, blocks = handler.format_generic(unmapped)
+        # The footer is a context block, so its text hangs off `elements` rather
+        # than `text` — counting only `text` would pass while saying nothing.
+        rendered = "\n".join(
+            [(block.get("text") or {}).get("text", "") for block in blocks]
+            + [
+                element.get("text", "")
+                for block in blocks
+                for element in block.get("elements") or []
+            ]
+        )
+
+        assert AGREEMENT in rendered, "the footer lost the agreement id"
+        assert rendered.count(AGREEMENT) == 1

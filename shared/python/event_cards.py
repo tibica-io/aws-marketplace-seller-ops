@@ -75,6 +75,11 @@ def remember(kind, identifier, thread_ts, note=""):
 
     Overwritten rather than appended deliberately: a later card belongs under the
     most recent mention, which is the one a reader was most likely looking at.
+
+    Callers pass the *root* of the thread their card is in, never a reply's own
+    `ts`. Within one burst that keeps every card answering the sale rather than
+    answering each other; across bursts the key still moves on, which is what the
+    paragraph above is about.
     """
     key = _key(kind, identifier)
     thread_ts = (thread_ts or "").strip()
