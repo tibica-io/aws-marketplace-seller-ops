@@ -97,7 +97,7 @@ OFFER_RELEASED = {
 @pytest.fixture
 def rig(monkeypatch, fake_feeds):
     """Capture posts and stand in for the pointer table, touching no service."""
-    state = {"posts": [], "pointers": {}}
+    state = {"posts": [], "pointers": {}, "drop": set()}
 
     def post(fallback, blocks, thread_ts=None):
         state["posts"].append(
@@ -107,11 +107,23 @@ def rig(monkeypatch, fake_feeds):
         return f"ts-{len(state['posts'])}"
 
     def remember(kind, identifier, thread_ts, note=""):
+        # `state["drop"]` names keys whose write is swallowed, which is what
+        # every failure in `event_cards` looks like from here.
+        if f"{kind}#{identifier}" in state["drop"]:
+            return False
         state["pointers"][f"{kind}#{identifier}"] = thread_ts
+        return True
+
+    def remember_if_absent(kind, identifier, thread_ts, note=""):
+        key = f"{kind}#{identifier}"
+        if key in state["pointers"]:
+            return False
+        state["pointers"][key] = thread_ts
         return True
 
     monkeypatch.setattr(handler, "post", post)
     monkeypatch.setattr(handler.event_cards, "remember", remember)
+    monkeypatch.setattr(handler.event_cards, "remember_if_absent", remember_if_absent)
     monkeypatch.setattr(
         handler.event_cards,
         "thread_for",
@@ -189,6 +201,46 @@ class TestOneAgreementOneThread:
         assert rig["posts"][2]["thread_ts"] == "ts-1", "the warning left its thread"
         assert rig["pointers"]["account#000000000001"] == "ts-2", "followed a reply backwards"
         assert rig["pointers"][f"agreement#{AGREEMENT}"] == "ts-1", "the agreement lost its root"
+
+    def test_a_reply_repairs_a_shared_pointer_the_sale_failed_to_write(self, rig):
+        """Every write here is swallowed, so the sale's account pointer can
+        simply be missing. Until shared keys stopped following replies, the next
+        card in the burst repaired that by accident; now it is deliberate.
+
+        It matters because a missing account pointer is not an unthreaded
+        message, it is no message: a customer identification with nothing to
+        answer stays silent by design."""
+        rig["drop"].add("account#000000000001")
+
+        handler.handler(CREATED, None)   # ts-1, its account write swallowed
+        rig["drop"].clear()
+        handler.handler(LICENSE, None)   # ts-2, a reply in the sale's thread
+
+        assert rig["pointers"]["account#000000000001"] == "ts-1", "the gap was left open"
+
+    def test_the_repair_names_the_root_rather_than_the_reply(self, rig):
+        """A pointer at the licence card would hand the identification a reply's
+        `ts`, and Slack would reparent it anyway — so write what that resolves
+        to, which is the sale."""
+        rig["drop"].add("offer#offer-example000001")
+
+        handler.handler(CREATED, None)
+        rig["drop"].clear()
+        handler.handler(LICENSE, None)
+
+        assert rig["pointers"]["offer#offer-example000001"] == "ts-1"
+
+    def test_a_repair_never_overwrites_a_newer_pointer(self, rig):
+        """The whole reason a reply may not call `remember()`."""
+        newer = copy.deepcopy(CREATED)
+        newer["detail"]["agreement"]["id"] = "agmt-example000000009"
+        newer["resources"] = ["arn:aws:aws-marketplace::aws:agreement:agmt-example000000009"]
+
+        handler.handler(CREATED, None)   # ts-1, the older sale
+        handler.handler(newer, None)     # ts-2, the newer sale
+        handler.handler(ENDING, None)    # ts-3, a reply under the older sale
+
+        assert rig["pointers"]["account#000000000001"] == "ts-2"
 
     def test_a_third_card_still_answers_the_sale(self, rig):
         handler.handler(CREATED, None)

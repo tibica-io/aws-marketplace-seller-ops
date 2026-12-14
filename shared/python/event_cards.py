@@ -102,6 +102,53 @@ def remember(kind, identifier, thread_ts, note=""):
         return False
 
 
+def remember_if_absent(kind, identifier, thread_ts, note=""):
+    """Record a pointer only where there is none. The repair path.
+
+    A card threaded under an earlier one must not call `remember()` for a key it
+    shares with other agreements: last-write-wins would move that key into this
+    card's thread, and since Slack reparents a reply's `ts` to its thread root,
+    it would drag a buyer's next identification back into an older agreement's
+    story.
+
+    A *missing* pointer is not an older story though, it is a gap — the card that
+    should have written it had its write swallowed, since everything here
+    degrades rather than raises. Leaving the gap is the one failure in this
+    repository that produces no message at all: a customer identification with no
+    pointer stays silent by design. So a reply fills a gap and never moves a
+    pointer that exists.
+
+    Conditional on the item being absent **or expired**, because DynamoDB serves
+    an expired item until its sweeper gets to it — up to 48 h — and `_read()`
+    already treats that as absent. Without the second clause the repair would
+    decline in exactly the window where the pointer is least useful.
+    """
+    key = _key(kind, identifier)
+    thread_ts = (thread_ts or "").strip()
+    if not (EVENT_CARD_TABLE and key and thread_ts):
+        return False
+
+    try:
+        dynamodb_client.put_item(
+            TableName=EVENT_CARD_TABLE,
+            Item={
+                "account_id": {"S": key},
+                "thread_ts": {"S": thread_ts},
+                "detail_type": {"S": note or "-"},
+                "expires_at": {"N": str(int(time.time()) + RETENTION_SECONDS)},
+            },
+            ConditionExpression="attribute_not_exists(account_id) OR expires_at <= :now",
+            ExpressionAttributeValues={":now": {"N": str(int(time.time()))}},
+        )
+        return True
+    except dynamodb_client.exceptions.ConditionalCheckFailedException:
+        # A pointer is already there. The ordinary outcome, not a fault.
+        return False
+    except Exception as error:
+        print(f"Could not repair card pointer {thread_ts} for {key}: {error}")
+        return False
+
+
 def _read(key):
     if not (EVENT_CARD_TABLE and key):
         return ""

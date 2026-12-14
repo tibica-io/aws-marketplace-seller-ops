@@ -12,7 +12,16 @@ import pytest
 import event_cards
 
 
+class ConditionalCheckFailedException(Exception):
+    """What botocore raises when a conditional write is declined."""
+
+
 class FakeDynamo:
+    # Mirrors the namespace botocore hangs off a real client, which
+    # `remember_if_absent()` catches by name.
+    class exceptions:
+        ConditionalCheckFailedException = ConditionalCheckFailedException
+
     def __init__(self, item=None, error=None):
         self.item = item
         self.error = error
@@ -21,6 +30,11 @@ class FakeDynamo:
     def put_item(self, **kwargs):
         if self.error:
             raise self.error
+        # A conditional put is declined by a live item and allowed by an expired
+        # one, which is the distinction the repair path turns on.
+        if "ConditionExpression" in kwargs and self.item:
+            if int(self.item.get("expires_at", {}).get("N", "0")) > time.time():
+                raise ConditionalCheckFailedException("declined")
         self.puts.append(kwargs)
 
     def get_item(self, **kwargs):
@@ -89,6 +103,51 @@ class TestRemember:
         monkeypatch.setattr(event_cards, "EVENT_CARD_TABLE", "")
         assert event_cards.remember(event_cards.ACCOUNT, "000000000001", "1757000000.1") is False
         assert client.puts == []
+
+
+class TestRememberIfAbsent:
+    """The repair path: fill a gap, never move a pointer that exists.
+
+    A threaded card cannot use `remember()` for a key it shares with other
+    agreements — last-write-wins would pull that key into its own thread. But
+    every write here is swallowed, so the card that should have recorded the key
+    may simply have failed, and an account with no pointer costs the next
+    morning's customer identification entirely. That one fails by saying nothing.
+    """
+
+    def test_writes_when_there_is_no_pointer(self, fake):
+        client = fake()
+        assert event_cards.remember_if_absent(
+            event_cards.ACCOUNT, "000000000001", "1757000000.123456", "X"
+        ) is True
+        assert client.puts[0]["Item"]["thread_ts"]["S"] == "1757000000.123456"
+
+    def test_declines_a_live_pointer(self, fake):
+        """The ordinary outcome. A pointer that exists belongs to whatever card
+        opened it, and may name a newer agreement than this reply's."""
+        client = fake(item=pointer(ts="1757000000.999999"))
+        assert event_cards.remember_if_absent(
+            event_cards.ACCOUNT, "000000000001", "1757000000.111111"
+        ) is False
+        assert client.puts == []
+
+    def test_replaces_an_expired_pointer(self, fake):
+        """DynamoDB serves an expired item for up to 48 h after its stamp, and
+        `thread_for()` already reads that as absent. Declining here would refuse
+        the repair in exactly the window where the pointer is least useful."""
+        client = fake(item=pointer(expires_in=-60))
+        assert event_cards.remember_if_absent(
+            event_cards.ACCOUNT, "000000000001", "1757000000.111111"
+        ) is True
+        assert client.puts[0]["Item"]["thread_ts"]["S"] == "1757000000.111111"
+
+    def test_a_real_failure_is_swallowed(self, fake):
+        """Same contract as everything else here: a lost pointer costs a thread,
+        a raised exception would cost the notification."""
+        fake(error=RuntimeError("throttled"))
+        assert event_cards.remember_if_absent(
+            event_cards.ACCOUNT, "000000000001", "1757000000.111111"
+        ) is False
 
 
 class TestKinds:

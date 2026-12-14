@@ -755,6 +755,15 @@ def handler(event, context):
                     event_cards.remember(kind, identifier, anchor, detail_type)
                 elif not thread_ts:
                     event_cards.remember(kind, identifier, ts, detail_type)
+                else:
+                    # A gap is not an older story. Every write here is swallowed,
+                    # so the card that should have recorded this key may simply
+                    # have failed — and an account with no pointer costs the next
+                    # morning's customer identification entirely, which is the one
+                    # thing in this repository that fails by saying nothing. This
+                    # fills that gap with the thread's root and never moves a
+                    # pointer that already exists.
+                    event_cards.remember_if_absent(kind, identifier, anchor, detail_type)
             if detail.get("eventName") == "StartChangeSet":
                 change_sets.remember(started_change_set_id(detail), ts)
         except Exception as error:
