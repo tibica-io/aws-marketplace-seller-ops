@@ -737,33 +737,20 @@ def handler(event, context):
             # and would leave tomorrow's feed rows hanging off the licence update
             # rather than off the sale a reader actually remembers.
             #
-            # The account and the offer are shared across agreements — one buyer
-            # purchases repeatedly and auto-renew mints a fresh agreement every
-            # month — so they must not follow this card into its agreement's
-            # thread. A reply moves them nowhere: it belongs to an older story,
-            # and storing its `ts` is not merely wrong by a message, it is wrong
-            # by a whole thread, because Slack reparents a reply's `ts` to that
-            # thread's root. So a day-old `Ending` card would still drag the next
-            # customer identification under the sale it answers rather than under
-            # this buyer's most recent one.
-            #
-            # They therefore track the most recent *top-level* card about them,
-            # which is the most recent thread they could sensibly open under.
+            # The account and the offer are written by several agreements — one
+            # buyer purchases repeatedly, and auto-renew mints a fresh agreement
+            # every month — and each card knows only its own thread. So they move
+            # forward only: a newer thread wins whoever writes it and in whatever
+            # order, an older one never does, and a gap left by a swallowed write
+            # is filled by whoever arrives and corrected by the next newer card.
+            # `remember_forward()` carries the three ways last-write-wins failed
+            # here.
             anchor = thread_ts or ts
             for kind, identifier in card_subjects(event):
                 if kind == event_cards.AGREEMENT:
                     event_cards.remember(kind, identifier, anchor, detail_type)
-                elif not thread_ts:
-                    event_cards.remember(kind, identifier, ts, detail_type)
                 else:
-                    # A gap is not an older story. Every write here is swallowed,
-                    # so the card that should have recorded this key may simply
-                    # have failed — and an account with no pointer costs the next
-                    # morning's customer identification entirely, which is the one
-                    # thing in this repository that fails by saying nothing. This
-                    # fills that gap with the thread's root and never moves a
-                    # pointer that already exists.
-                    event_cards.remember_if_absent(kind, identifier, anchor, detail_type)
+                    event_cards.remember_forward(kind, identifier, anchor, detail_type)
             if detail.get("eventName") == "StartChangeSet":
                 change_sets.remember(started_change_set_id(detail), ts)
         except Exception as error:

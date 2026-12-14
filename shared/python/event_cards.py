@@ -102,50 +102,83 @@ def remember(kind, identifier, thread_ts, note=""):
         return False
 
 
-def remember_if_absent(kind, identifier, thread_ts, note=""):
-    """Record a pointer only where there is none. The repair path.
+def _seconds(thread_ts):
+    """A Slack `ts` as a number, or None when it is not one."""
+    try:
+        return float(thread_ts)
+    except (TypeError, ValueError):
+        return None
 
-    A card threaded under an earlier one must not call `remember()` for a key it
-    shares with other agreements: last-write-wins would move that key into this
-    card's thread, and since Slack reparents a reply's `ts` to its thread root,
-    it would drag a buyer's next identification back into an older agreement's
-    story.
 
-    A *missing* pointer is not an older story though, it is a gap — the card that
-    should have written it had its write swallowed, since everything here
-    degrades rather than raises. Leaving the gap is the one failure in this
-    repository that produces no message at all: a customer identification with no
-    pointer stays silent by design. So a reply fills a gap and never moves a
-    pointer that exists.
+def remember_forward(kind, identifier, thread_ts, note=""):
+    """Move a pointer, but only ever forwards. For keys shared across agreements.
 
-    Conditional on the item being absent **or expired**, because DynamoDB serves
-    an expired item until its sweeper gets to it — up to 48 h — and `_read()`
-    already treats that as absent. Without the second clause the repair would
-    decline in exactly the window where the pointer is least useful.
+    `remember()` is last-write-wins, which is right for an agreement: that key
+    belongs to one story and the newest card in it is the one to answer. An
+    account and an offer are different. Several agreements write them — one buyer
+    purchases repeatedly, auto-renew mints a fresh agreement monthly — and each
+    card knows only its own thread, so last-write-wins lets whichever invocation
+    happens to run last decide, which is not the same as the newest.
+
+    Three ways that went wrong, each found by review on the pull request that
+    added this, and all three are the same bug seen from different sides:
+
+    1. A day-old agreement's `Ending` card wrote its own thread root and dragged
+       a buyer's next identification back into that old thread.
+    2. Writing the reply's own `ts` instead fixed nothing — Slack reparents a
+       reply's `ts` to its thread's root, so it still resolved to the old thread.
+       Wrong by a whole thread, not by one message.
+    3. Writing only from top-level cards fixed that and lost the repair: every
+       write here is swallowed, so a sale whose write failed left a gap, and an
+       older agreement's reply could then fill it first.
+
+    Forward-only answers all three at once. A newer thread always wins, whoever
+    writes it and in whatever order; an older one never does; and a gap is filled
+    by whoever arrives, then corrected the moment a newer card writes. That last
+    part matters because a missing account pointer is the one failure here that
+    produces no message at all — a customer identification with no card to answer
+    stays silent by design.
+
+    Ordering is on `thread_at`, a numeric copy of the `ts`, rather than on the
+    `ts` string: Slack's values are ordered and fixed-width today, so a string
+    comparison would work until the second count reaches eleven digits, and
+    nothing would notice until then. An item without `thread_at` predates this
+    and is replaceable, as is an expired one — DynamoDB serves those for up to
+    48 h after their stamp and `_read()` already treats them as absent.
     """
     key = _key(kind, identifier)
     thread_ts = (thread_ts or "").strip()
     if not (EVENT_CARD_TABLE and key and thread_ts):
         return False
 
+    item = {
+        "account_id": {"S": key},
+        "thread_ts": {"S": thread_ts},
+        "detail_type": {"S": note or "-"},
+        "expires_at": {"N": str(int(time.time()) + RETENTION_SECONDS)},
+    }
+    condition = "attribute_not_exists(account_id) OR expires_at <= :now"
+    values = {":now": {"N": str(int(time.time()))}}
+
+    order = _seconds(thread_ts)
+    if order is not None:
+        item["thread_at"] = {"N": str(order)}
+        condition += " OR attribute_not_exists(thread_at) OR thread_at <= :at"
+        values[":at"] = {"N": str(order)}
+
     try:
         dynamodb_client.put_item(
             TableName=EVENT_CARD_TABLE,
-            Item={
-                "account_id": {"S": key},
-                "thread_ts": {"S": thread_ts},
-                "detail_type": {"S": note or "-"},
-                "expires_at": {"N": str(int(time.time()) + RETENTION_SECONDS)},
-            },
-            ConditionExpression="attribute_not_exists(account_id) OR expires_at <= :now",
-            ExpressionAttributeValues={":now": {"N": str(int(time.time()))}},
+            Item=item,
+            ConditionExpression=condition,
+            ExpressionAttributeValues=values,
         )
         return True
     except dynamodb_client.exceptions.ConditionalCheckFailedException:
-        # A pointer is already there. The ordinary outcome, not a fault.
+        # A newer thread is already recorded. The ordinary outcome, not a fault.
         return False
     except Exception as error:
-        print(f"Could not repair card pointer {thread_ts} for {key}: {error}")
+        print(f"Could not move card pointer {thread_ts} for {key}: {error}")
         return False
 
 

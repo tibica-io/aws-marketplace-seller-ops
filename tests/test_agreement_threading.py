@@ -94,6 +94,11 @@ OFFER_RELEASED = {
 }
 
 
+def order(fake_ts):
+    """`ts-3` -> 3. Stands in for the numeric order a real `ts` carries."""
+    return int(fake_ts.split("-")[1])
+
+
 @pytest.fixture
 def rig(monkeypatch, fake_feeds):
     """Capture posts and stand in for the pointer table, touching no service."""
@@ -114,16 +119,19 @@ def rig(monkeypatch, fake_feeds):
         state["pointers"][f"{kind}#{identifier}"] = thread_ts
         return True
 
-    def remember_if_absent(kind, identifier, thread_ts, note=""):
+    def remember_forward(kind, identifier, thread_ts, note=""):
         key = f"{kind}#{identifier}"
-        if key in state["pointers"]:
+        if key in state["drop"]:
+            return False
+        current = state["pointers"].get(key)
+        if current is not None and order(current) > order(thread_ts):
             return False
         state["pointers"][key] = thread_ts
         return True
 
     monkeypatch.setattr(handler, "post", post)
     monkeypatch.setattr(handler.event_cards, "remember", remember)
-    monkeypatch.setattr(handler.event_cards, "remember_if_absent", remember_if_absent)
+    monkeypatch.setattr(handler.event_cards, "remember_forward", remember_forward)
     monkeypatch.setattr(
         handler.event_cards,
         "thread_for",
@@ -201,6 +209,32 @@ class TestOneAgreementOneThread:
         assert rig["posts"][2]["thread_ts"] == "ts-1", "the warning left its thread"
         assert rig["pointers"]["account#000000000001"] == "ts-2", "followed a reply backwards"
         assert rig["pointers"][f"agreement#{AGREEMENT}"] == "ts-1", "the agreement lost its root"
+
+    def test_an_older_agreement_cannot_claim_a_gap_and_keep_it(self, rig):
+        """The gap repair and the ordering rule have to hold together.
+
+        If the newer sale's own write is swallowed, an older agreement's reply
+        reaches the empty key first and fills it with a stale root. Forward-only
+        is what makes that temporary: the newer agreement's next card carries a
+        newer root and takes the key back, where a fill-only-if-absent rule would
+        have left the older one in place for good."""
+        newer = copy.deepcopy(CREATED)
+        newer["detail"]["agreement"]["id"] = "agmt-example000000009"
+        newer["resources"] = ["arn:aws:aws-marketplace::aws:agreement:agmt-example000000009"]
+        newer_licence = copy.deepcopy(LICENSE)
+        newer_licence["detail"]["agreement"]["id"] = "agmt-example000000009"
+        newer_licence["resources"] = list(newer["resources"])
+
+        handler.handler(CREATED, None)          # ts-1, the older sale
+        rig["drop"].add("account#000000000001")
+        handler.handler(newer, None)            # ts-2, newer sale, write swallowed
+        rig["drop"].clear()
+        handler.handler(ENDING, None)           # ts-3, the older agreement replies
+        assert rig["pointers"]["account#000000000001"] == "ts-1", "the stale fill is the premise"
+
+        handler.handler(newer_licence, None)    # ts-4, the newer agreement replies
+
+        assert rig["pointers"]["account#000000000001"] == "ts-2", "stuck on the older thread"
 
     def test_a_reply_repairs_a_shared_pointer_the_sale_failed_to_write(self, rig):
         """Every write here is swallowed, so the sale's account pointer can

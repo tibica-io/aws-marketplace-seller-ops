@@ -589,6 +589,21 @@ Measured over all 131 events in `/aws/events/…-events`:
   ts` in the handler. Pointing at a reply would make the next card in the burst a reply to a
   reply, and would leave the next morning's feed rows hanging off the licence update instead of
   off the sale a reader remembers.
+- **An agreement pointer is last-write-wins; an account or offer pointer moves forward only.**
+  An agreement key belongs to one story, so the newest card in it is the one to answer. The
+  other two are written by *several* agreements — one buyer purchases repeatedly, and auto-renew
+  mints a fresh agreement every month — and each card knows only its own thread, so
+  last-write-wins lets whichever invocation finishes last decide, which is not the same as the
+  newest. Review on the pull request that added threading found three faces of that one bug: a
+  day-old `Ending` card dragging a buyer's next identification into a stale thread; storing the
+  reply's own `ts` instead, which fixes nothing because **Slack reparents a reply's `ts` to its
+  thread's root**, so it is wrong by a whole thread rather than by one message; and writing only
+  from top-level cards, which fixes that but leaves a gap open when a write is swallowed — and a
+  missing account pointer costs the identification entirely, since one with no card to answer
+  stays silent. `event_cards.remember_forward()` answers all three: a newer thread wins whoever
+  writes it, an older one never does, and a gap is filled by whoever arrives and corrected by
+  the next newer card. Ordering is on `thread_at`, a numeric copy of the `ts`, because a string
+  comparison works only while Slack's second count stays ten digits wide.
 - **An event with no agreement is not threaded.** `Offer Released` and the CloudTrail writes get
   none: an offer edit is not part of one subscription's story, and a change set outcome already
   threads under its own submission card, which still takes precedence.
