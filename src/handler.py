@@ -737,16 +737,24 @@ def handler(event, context):
             # and would leave tomorrow's feed rows hanging off the licence update
             # rather than off the sale a reader actually remembers.
             #
-            # The account and the offer keep the most recent mention instead,
-            # because unlike an agreement they are shared. One account buys
-            # several times and auto-renew mints a fresh agreement every month,
-            # so anchoring them would let a day-old agreement's `Ending` reply
-            # rewind the pointer to its own older root — and the next customer
-            # identification or offer feed row would thread under the older card.
+            # The account and the offer are shared across agreements — one buyer
+            # purchases repeatedly and auto-renew mints a fresh agreement every
+            # month — so they must not follow this card into its agreement's
+            # thread. A reply moves them nowhere: it belongs to an older story,
+            # and storing its `ts` is not merely wrong by a message, it is wrong
+            # by a whole thread, because Slack reparents a reply's `ts` to that
+            # thread's root. So a day-old `Ending` card would still drag the next
+            # customer identification under the sale it answers rather than under
+            # this buyer's most recent one.
+            #
+            # They therefore track the most recent *top-level* card about them,
+            # which is the most recent thread they could sensibly open under.
             anchor = thread_ts or ts
             for kind, identifier in card_subjects(event):
-                pointer = anchor if kind == event_cards.AGREEMENT else ts
-                event_cards.remember(kind, identifier, pointer, detail_type)
+                if kind == event_cards.AGREEMENT:
+                    event_cards.remember(kind, identifier, anchor, detail_type)
+                elif not thread_ts:
+                    event_cards.remember(kind, identifier, ts, detail_type)
             if detail.get("eventName") == "StartChangeSet":
                 change_sets.remember(started_change_set_id(detail), ts)
         except Exception as error:

@@ -160,31 +160,35 @@ class TestOneAgreementOneThread:
 
         assert rig["pointers"][f"agreement#{AGREEMENT}"] == "ts-1"
 
-    def test_a_shared_pointer_keeps_the_most_recent_mention(self, rig):
-        """An account and an offer outlive any one agreement, so they do not take
-        the root: they keep pointing at the latest card about them, which is what
-        a customer identification and an offer feed row should answer."""
+    def test_a_shared_pointer_tracks_the_most_recent_top_level_card(self, rig):
+        """An account and an offer outlive any one agreement, so they track the
+        latest thread opened about them rather than the latest card. A reply
+        stores nothing: it belongs to the agreement's story, not the buyer's."""
         handler.handler(CREATED, None)
         handler.handler(LICENSE, None)
 
-        assert rig["pointers"]["account#000000000001"] == "ts-2"
-        assert rig["pointers"]["offer#offer-example000001"] == "ts-2"
+        assert rig["pointers"]["account#000000000001"] == "ts-1"
+        assert rig["pointers"]["offer#offer-example000001"] == "ts-1"
 
-    def test_an_old_agreement_cannot_rewind_a_newer_sale(self, rig):
+    def test_an_old_agreement_cannot_drag_a_shared_pointer_into_its_thread(self, rig):
         """One buyer purchases several times, and auto-renew mints a fresh
-        agreement every month. Anchoring the shared keys let yesterday's
-        agreement, warned about today, drag the account pointer back to its own
-        older root — and the next customer identification threaded under it."""
+        agreement every month, so yesterday's agreement gets cards today.
+
+        Storing that reply's `ts` on the account is wrong by a whole thread, not
+        by one message: Slack reparents a reply's `ts` to its thread's root, so
+        the next customer identification would open under the *older* sale even
+        though the pointer named a newer message."""
         newer = copy.deepcopy(CREATED)
         newer["detail"]["agreement"]["id"] = "agmt-example000000009"
         newer["resources"] = ["arn:aws:aws-marketplace::aws:agreement:agmt-example000000009"]
 
         handler.handler(CREATED, None)   # ts-1, the older sale
         handler.handler(newer, None)     # ts-2, the same buyer's newer sale
-        handler.handler(ENDING, None)    # ts-3, a reply under the older sale
+        handler.handler(ENDING, None)    # ts-3, a reply in the older sale's thread
 
         assert rig["posts"][2]["thread_ts"] == "ts-1", "the warning left its thread"
-        assert rig["pointers"]["account#000000000001"] == "ts-3", "rewound to an older card"
+        assert rig["pointers"]["account#000000000001"] == "ts-2", "followed a reply backwards"
+        assert rig["pointers"][f"agreement#{AGREEMENT}"] == "ts-1", "the agreement lost its root"
 
     def test_a_third_card_still_answers_the_sale(self, rig):
         handler.handler(CREATED, None)
