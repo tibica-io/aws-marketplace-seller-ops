@@ -150,9 +150,17 @@ Resources:
               Resource:
                 - !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${ProjectPrefix}/slack-token-*'
                 - !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${ProjectPrefix}/hubspot-token-*'
+            # Write *and* read. This stack was write-only here for as long as the
+            # table existed only so the data feeds consumer could thread the next
+            # morning's rows under a card. Now that a card also replies to the one
+            # that opened its agreement, the events handler reads its own
+            # pointers — and `event_cards` swallows a denial and returns "no
+            # pointer", so a missing GetItem would not fail a deploy or an
+            # invocation. It would just silently post every card top-level again.
             - Effect: Allow
               Action:
                 - dynamodb:PutItem
+                - dynamodb:GetItem
               Resource: !GetAtt EventCardTable.Arn
             - Effect: Allow
               Action:

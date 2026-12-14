@@ -151,7 +151,7 @@ class TestOneAgreementOneThread:
 
         assert rig["posts"][1]["broadcast"] is True
 
-    def test_the_pointer_stays_on_the_root(self, rig):
+    def test_the_agreement_pointer_stays_on_the_root(self, rig):
         """Not on the reply. A pointer at a reply would make the next card in the
         burst a reply to a reply, and would leave tomorrow's feed rows hanging off
         the licence update rather than off the sale a reader remembers."""
@@ -159,7 +159,32 @@ class TestOneAgreementOneThread:
         handler.handler(LICENSE, None)
 
         assert rig["pointers"][f"agreement#{AGREEMENT}"] == "ts-1"
-        assert rig["pointers"]["account#000000000001"] == "ts-1"
+
+    def test_a_shared_pointer_keeps_the_most_recent_mention(self, rig):
+        """An account and an offer outlive any one agreement, so they do not take
+        the root: they keep pointing at the latest card about them, which is what
+        a customer identification and an offer feed row should answer."""
+        handler.handler(CREATED, None)
+        handler.handler(LICENSE, None)
+
+        assert rig["pointers"]["account#000000000001"] == "ts-2"
+        assert rig["pointers"]["offer#offer-example000001"] == "ts-2"
+
+    def test_an_old_agreement_cannot_rewind_a_newer_sale(self, rig):
+        """One buyer purchases several times, and auto-renew mints a fresh
+        agreement every month. Anchoring the shared keys let yesterday's
+        agreement, warned about today, drag the account pointer back to its own
+        older root — and the next customer identification threaded under it."""
+        newer = copy.deepcopy(CREATED)
+        newer["detail"]["agreement"]["id"] = "agmt-example000000009"
+        newer["resources"] = ["arn:aws:aws-marketplace::aws:agreement:agmt-example000000009"]
+
+        handler.handler(CREATED, None)   # ts-1, the older sale
+        handler.handler(newer, None)     # ts-2, the same buyer's newer sale
+        handler.handler(ENDING, None)    # ts-3, a reply under the older sale
+
+        assert rig["posts"][2]["thread_ts"] == "ts-1", "the warning left its thread"
+        assert rig["pointers"]["account#000000000001"] == "ts-3", "rewound to an older card"
 
     def test_a_third_card_still_answers_the_sale(self, rig):
         handler.handler(CREATED, None)

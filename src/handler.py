@@ -732,13 +732,21 @@ def handler(event, context):
         # unforeseen failure escaping into the caller would mark the invocation
         # failed and have EventBridge retry a message that was already posted.
         try:
-            # The thread's root, not this card. A pointer at a reply would make
-            # the next card in the burst a reply to a reply, and would leave
-            # tomorrow's feed rows hanging off the licence update rather than off
-            # the sale that a reader actually remembers.
+            # The agreement keeps the thread's root, not this card: a pointer at
+            # a reply would make the next card in the burst a reply to a reply,
+            # and would leave tomorrow's feed rows hanging off the licence update
+            # rather than off the sale a reader actually remembers.
+            #
+            # The account and the offer keep the most recent mention instead,
+            # because unlike an agreement they are shared. One account buys
+            # several times and auto-renew mints a fresh agreement every month,
+            # so anchoring them would let a day-old agreement's `Ending` reply
+            # rewind the pointer to its own older root — and the next customer
+            # identification or offer feed row would thread under the older card.
             anchor = thread_ts or ts
             for kind, identifier in card_subjects(event):
-                event_cards.remember(kind, identifier, anchor, detail_type)
+                pointer = anchor if kind == event_cards.AGREEMENT else ts
+                event_cards.remember(kind, identifier, pointer, detail_type)
             if detail.get("eventName") == "StartChangeSet":
                 change_sets.remember(started_change_set_id(detail), ts)
         except Exception as error:
