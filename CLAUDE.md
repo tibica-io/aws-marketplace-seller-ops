@@ -533,6 +533,8 @@ arrives. Observed mapping:
 | `aws.agreement-marketplace` | `Purchase Agreement Ending - Proposer` | `⏳ Customer subscription ending soon` |
 | `aws.agreement-marketplace` | `Purchase Agreement Ending - Acceptor` | `⏳ Our own subscription ending soon` |
 | `aws.marketplacecatalog` | `Offer Released` | `🏷️ Offer released` |
+| `aws.discovery-marketplace` | `Private Offer Available` | `📬 Private offer available to us` — we are the *buyer* |
+| `aws.discovery-marketplace` | `Listing Available` | **nothing** — `SILENT_DETAIL_TYPES`, the twin above carries more |
 | `aws.agreement-marketplace` | `Purchase Agreement Buyer Eligibility Updated - Manufacturer` | **nothing** — `SILENT_DETAIL_TYPES`, see below |
 | `aws.discovery-marketplace` | `AI Insight Published` | `ℹ️` generic — carries no useful detail |
 | `aws.marketplacecatalog`, `aws.metering-marketplace`, `aws.agreement-marketplace` | `AWS API Call via CloudTrail` | `🛠 Marketplace API write: <name>` |
@@ -578,7 +580,7 @@ Measured over all 131 events in `/aws/events/…-events`:
 | events carrying an agreement id | 88 of 131, across 32 agreements |
 | agreements emitting more than one event | 24 |
 | gaps inside a burst | 1–80 s, two bursts reaching 25 h |
-| replayed through the handler | **131 events → 75 top-level messages**, 52 threaded, 4 withheld |
+| replayed through the handler | **131 events → 74 top-level messages**, 52 threaded, 5 withheld |
 
 - **Four of those 24 bursts contain a same-second pair and cannot be threaded.** Two
   invocations both read the pointer before either writes it, so both post top-level. Ordering
@@ -613,8 +615,16 @@ Measured over all 131 events in `/aws/events/…-events`:
   `eligibilityLevel`, is a level nobody acts on. It is also the card that ties with the sale for
   the thread root. Logged, never posted: the log group stays authoritative about what AWS sends.
   Promote it to `FORMATTERS` if the level ever starts mattering.
-- The log group now also holds `Listing Available` and `Private Offer Available`, both unmapped
-  and both rendering through `format_generic()`. Promote them if they turn out to matter.
+- **`aws.discovery-marketplace` reports the side where we are the buyer**, which is the opposite
+  direction to everything else in the channel. `Private Offer Available` and `Listing Available`
+  arrived together on 2026-12-09 for an offer *another vendor* had made to us: `sellerOfRecord`
+  names them, the product is theirs, and the offer id is in their catalogue — so every name has
+  to come from the payload, and `named_offer()` would return a bare id while looking like it had
+  tried. The headline says **available to us** for the same reason the `- Acceptor` variants
+  exist. The two are twins in the same second for the same offer, and `Listing Available` carries
+  strictly less — no offer name, no publish date — so it is in `SILENT_DETAIL_TYPES` and the one
+  that can name the offer is the one that posts. That rests on a single observation: a
+  `Listing Available` seen without its twin is announcing something nothing else does.
 
 **A `Domain:` line carries the email domain** (`lookups.customer_domain()`) — for the ~46% of
 accounts with no `company_name`, the only human-readable identifier there is. It is a details

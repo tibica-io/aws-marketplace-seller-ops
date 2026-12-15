@@ -301,6 +301,33 @@ class TestOneAgreementOneThread:
         assert rig["posts"][1]["thread_ts"] is None
 
 
+class TestListingAvailableIsSilent:
+    """The twin of `Private Offer Available`, arriving in the same second for the
+    same offer with the offer's name and publish date missing. One thing, one
+    card, and the survivor is the one that can name it."""
+
+    LISTING = {
+        "detail-type": "Listing Available",
+        "source": "aws.discovery-marketplace",
+        "time": "2026-12-09T13:05:35Z",
+        "resources": [],
+        "detail": {
+            "catalog": "AWSMarketplace",
+            "product": {"id": "prod-vendor00000001", "title": "Some Vendor Storefront"},
+            "offer": {"id": "offer-vendor0000001",
+                      "expirationDate": "2027-01-08T23:59:59.999Z"},
+            "sellerOfRecord": {"name": "Some Vendor"},
+        },
+    }
+
+    def test_it_posts_nothing(self, rig):
+        handler.handler(self.LISTING, None)
+        assert rig["posts"] == []
+
+    def test_the_invocation_still_succeeds(self, rig):
+        assert handler.handler(self.LISTING, None)["statusCode"] == 200
+
+
 class TestEligibilityIsSilent:
     def test_it_posts_nothing(self, rig):
         """It lands in the same second as the sale and restates it line for line;

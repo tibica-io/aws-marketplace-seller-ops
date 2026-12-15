@@ -41,6 +41,29 @@ LICENSE = {
 }
 
 
+# An offer made to *us*: `aws.discovery-marketplace` reports the buying side, so
+# the seller is somebody else and the product is theirs. Shape taken from the one
+# in the log group, with the identifiers replaced.
+PRIVATE_OFFER = {
+    "detail-type": "Private Offer Available",
+    "source": "aws.discovery-marketplace",
+    "time": "2026-12-09T13:05:35Z",
+    "resources": [],
+    "detail": {
+        "catalog": "AWSMarketplace",
+        "product": {"id": "prod-vendor00000001", "title": "Some Vendor Storefront"},
+        "offer": {
+            "id": "offer-vendor0000001",
+            "name": "Some Vendor Storefront - express private offer - 2026-12-09 13:04:22 UTC",
+            "expirationDate": "2027-01-08T23:59:59.999Z",
+            "publishDate": "2026-12-09T13:05:35.922Z",
+        },
+        "sellerOfRecord": {"name": "Some Vendor"},
+        "requestId": "00000000-0000-0000-0000-000000000000",
+    },
+}
+
+
 def render(event):
     detail_type = event.get("detail-type", "Unknown")
     formatter = handler.FORMATTERS.get(detail_type, handler.format_generic)
@@ -176,7 +199,7 @@ class TestHeadlines:
 class TestBlockKitLimits:
     """Slack rejects the whole message, so these are hard limits."""
 
-    EVENTS = [CREATED, LICENSE]
+    EVENTS = [CREATED, LICENSE, PRIVATE_OFFER]
 
     @pytest.mark.parametrize("event", EVENTS, ids=lambda e: e["detail-type"])
     def test_within_slack_limits(self, event, fake_feeds):
@@ -197,6 +220,37 @@ class TestBlockKitLimits:
         event["detail"]["product"]["title"] = "X" * 400
         _, blocks = render(event)
         assert len(blocks[0]["text"]["text"]) <= 150
+
+
+class TestPrivateOfferAvailable:
+    """We are also a buyer, and this is the one card that says so outright."""
+
+    def test_the_headline_says_the_offer_is_for_us(self, fake_feeds):
+        """A reader scanning a seller channel must not take this for a sale."""
+        _, blocks = render(PRIVATE_OFFER)
+        assert "available to us" in blocks[0]["text"]["text"]
+
+    def test_it_names_the_seller(self, fake_feeds):
+        assert "*Seller:* Some Vendor" in body_of(render(PRIVATE_OFFER)[1])
+
+    def test_every_name_comes_from_the_payload(self, fake_feeds):
+        """Our feeds know nothing about another vendor's catalogue, so a lookup
+        would return a bare id while looking like it had tried."""
+        body = body_of(render(PRIVATE_OFFER)[1])
+        assert "Some Vendor Storefront" in body
+        assert "`prod-vendor00000001`" in body
+        assert "`offer-vendor0000001`" in body
+
+    def test_it_shows_when_the_offer_lapses(self, fake_feeds):
+        assert "*Expires:* 8 Jan 2027" in body_of(render(PRIVATE_OFFER)[1])
+
+    def test_it_survives_a_payload_with_nothing_in_it(self, fake_feeds):
+        """Everything here is best effort; an empty card still has to render."""
+        bare = {"detail-type": "Private Offer Available", "source": "aws.discovery-marketplace",
+                "time": "2026-12-09T13:05:35Z", "detail": {}}
+        fallback, blocks = render(bare)
+        assert fallback
+        assert len(blocks) == 3
 
 
 class TestActor:
