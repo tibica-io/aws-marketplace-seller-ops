@@ -402,6 +402,48 @@ def format_offer_released(event):
     return f"Offer released: {offer_id or '-'}", blocks
 
 
+def format_private_offer_available(event):
+    """An offer made to *us*, which is the opposite direction to everything else.
+
+    `aws.discovery-marketplace` reports the buying side: `sellerOfRecord` names
+    the seller, the product is theirs, and the offer id belongs to their
+    catalogue. So every name comes out of the payload — our own feeds know
+    nothing about any of it, and `named_offer()` would return a bare id while
+    looking like it had tried. Same reading rule as the `- Acceptor` variants:
+    check who is on which side before writing a headline.
+
+    Measured on the one example in the log group, which is why the headline says
+    plainly who it is for rather than inferring anything cleverer.
+    """
+    detail = event.get("detail") or {}
+    offer = detail.get("offer") or {}
+    product = detail.get("product") or {}
+
+    seller = ((detail.get("sellerOfRecord") or {}).get("name") or "").strip()
+    title = (product.get("title") or "").strip()
+    name = (offer.get("name") or "").strip()
+    offer_id = (offer.get("id") or "").strip()
+
+    body = lines(
+        [
+            ("Seller", seller),
+            ("Product", event_product(detail)),
+            ("Offer", f"{name} ({id_tag(offer_id)})" if name else id_tag(offer_id)),
+            ("Expires", formatting.day(offer.get("expirationDate", ""))),
+        ]
+    )
+    headline = "📬 Private offer available to us"
+    if title:
+        headline = f"{headline} — {title}"
+
+    blocks = [
+        formatting.header(headline),
+        formatting.section(body or "_carries no offer we recognise_"),
+        trace(event),
+    ]
+    return f"Private offer available to us: {title or offer_id or '-'}", blocks
+
+
 def format_change_set_started(event):
     """A submitted product edit, named.
 
@@ -510,6 +552,7 @@ FORMATTERS = {
     "Change Set Succeeded": format_change_set_succeeded,
     "Change Set Failed": format_change_set_failed,
     "Offer Released": format_offer_released,
+    "Private Offer Available": format_private_offer_available,
     "AWS API Call via CloudTrail": format_cloudtrail_write,
 }
 
@@ -566,7 +609,18 @@ def event_agreement_id(event):
 # be threaded, because it ties with the sale. Logging without posting keeps the
 # log group authoritative about what AWS sends and the channel at one card per
 # business action. Promote it to `FORMATTERS` if the level ever starts mattering.
-SILENT_DETAIL_TYPES = {"Purchase Agreement Buyer Eligibility Updated - Manufacturer"}
+#
+# `Listing Available` is here for the same reason one step removed: it arrived in
+# the same second as the `Private Offer Available` for the same offer and carries
+# strictly less — the same product and offer id, without the offer's name or its
+# publish date. One thing, one card, and the one that survives is the one that
+# can name it. Note this rests on a single observation: if a `Listing Available`
+# is ever seen without its twin, it is announcing something nothing else does,
+# and this line is what to revisit.
+SILENT_DETAIL_TYPES = {
+    "Purchase Agreement Buyer Eligibility Updated - Manufacturer",
+    "Listing Available",
+}
 
 
 def card_subjects(event):
