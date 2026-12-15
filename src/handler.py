@@ -98,9 +98,14 @@ def event_product(detail):
     # take the payload's own title first, then the lookup, and never let the mere
     # presence of an id stop us reaching the code — a License event carries both,
     # and preferring the id there costs the title.
+    # `lookups.product_title()` indexes ProductFeed by `product_id` as well as by
+    # `product_code`, so a `prod-…` resolves as readily as a code does. Trying
+    # only the code is why the buyer-eligibility card printed a bare `prod-…`
+    # beside a sale card naming the same product in the same second: that event
+    # carries an id, no title and no code.
     title = (product.get("title") or "").strip()
-    if not title and code:
-        title = lookups.product_title(code)
+    if not title:
+        title = lookups.product_title(code) or lookups.product_title(identifier)
 
     # Prefer `prod-…` in the code span: it is pasteable, the 25-character code is not.
     tag = id_tag(identifier or code)
@@ -482,7 +487,8 @@ def format_generic(event):
             ("Product", event_product(detail)),
             ("Offer", named_offer((detail.get("offer") or {}).get("id", ""))),
             ("Status", agreement.get("status", "")),
-            ("Agreement", id_tag(agreement_id)),
+            # No `Agreement:` line: `trace()` already puts the id in the footer,
+            # and printing it twice is something no mapped formatter does.
             ("Resource", id_tag(resources[0]) if resources and not agreement_id else ""),
         ]
     )
@@ -513,6 +519,54 @@ FORMATTERS = {
 # is still sent to the channel — `notify.post()` does that for every threaded
 # message — so the thread supplies the context without hiding the result.
 THREADED_UNDER_START = {"Change Set Succeeded", "Change Set Failed"}
+
+
+# One agreement is one thread. A single purchase emits a burst — the sale, the
+# licence that provisions it, the buyer's eligibility level, and an `Ending`
+# warning a day later — and the channel showed that as three or four unrelated
+# top-level cards. Every card after the first now replies to the card that opened
+# the agreement, which `event_cards` has held all along for the data feeds
+# consumer's benefit: the events stack wrote that table and never read it.
+#
+# Measured over all 131 events in the log group: 88 carry an agreement id across
+# 32 agreements, and 24 of those emit more than one event. Gaps inside a burst
+# run 1–80 s, with two bursts reaching 25 h, so a pointer written by the first
+# card is there to be read by every later one.
+#
+# **Four of those 24 bursts contain a same-second pair and cannot be threaded.**
+# Separate invocations both read the pointer before either writes it, so both
+# post top-level — the `Created - Proposer`/`- Acceptor` twins of our own test
+# purchases, and the eligibility card that `SILENT_DETAIL_TYPES` now withholds
+# anyway. Ordering them would mean claiming the thread *before* posting and
+# making the loser wait for the winner's `ts`, which puts a DynamoDB poll in
+# front of a notification. Not worth it: the notification is the product, and the
+# residue is twin cards that restate each other.
+def event_agreement_id(event):
+    """The agreement an event is about, which is the thread it belongs in.
+
+    `Offer Released` and the CloudTrail writes carry no agreement and get none —
+    an offer edit is not part of any one subscription's story, and a change set
+    outcome already threads under its own submission card.
+    """
+    agreement_id = ((event.get("detail", {}).get("agreement") or {}).get("id") or "").strip()
+    if agreement_id:
+        return agreement_id
+    for resource in event.get("resources") or []:
+        identifier = tail(resource)
+        if identifier.startswith("agmt-"):
+            return identifier
+    return ""
+
+
+# Types that reach the log group and nothing else. `Purchase Agreement Buyer
+# Eligibility Updated - Manufacturer` lands in the same second as the sale it
+# belongs to and restates it line for line — customer, domain, product, offer,
+# agreement — while the one fact it carries that the sale card does not,
+# `eligibilityLevel`, is a level nobody acts on. It is also the card that cannot
+# be threaded, because it ties with the sale. Logging without posting keeps the
+# log group authoritative about what AWS sends and the channel at one card per
+# business action. Promote it to `FORMATTERS` if the level ever starts mattering.
+SILENT_DETAIL_TYPES = {"Purchase Agreement Buyer Eligibility Updated - Manufacturer"}
 
 
 def card_subjects(event):
@@ -653,6 +707,10 @@ def handler(event, context):
         lookups.reset()
         detail_type = event.get("detail-type", "Unknown")
         detail = event.get("detail") or {}
+        if detail_type in SILENT_DETAIL_TYPES:
+            print(f"Event '{detail_type}' is silent; logged and not posted.")
+            return {"statusCode": 200, "body": "ok"}
+
         formatter = FORMATTERS.get(detail_type, format_generic)
         fallback, blocks = formatter(event)
 
@@ -660,7 +718,11 @@ def handler(event, context):
         # card has not been recorded — a change set can fail three seconds after it
         # begins, which is quicker than the start card's own invocation. Falling
         # back to an unthreaded card costs the grouping, never the notification.
-        thread_ts = change_sets.thread_for(outcome_change_set_id(event))
+        # Failing that, the card that opened this agreement, so a purchase and the
+        # licence and renewal events that follow it read as one item.
+        thread_ts = change_sets.thread_for(outcome_change_set_id(event)) or event_cards.thread_for(
+            event_cards.AGREEMENT, event_agreement_id(event)
+        )
         ts = post(fallback, blocks, thread_ts=thread_ts or None)
         print(f"Event '{detail_type}' sent to Slack.")
 
@@ -670,8 +732,25 @@ def handler(event, context):
         # unforeseen failure escaping into the caller would mark the invocation
         # failed and have EventBridge retry a message that was already posted.
         try:
+            # The agreement keeps the thread's root, not this card: a pointer at
+            # a reply would make the next card in the burst a reply to a reply,
+            # and would leave tomorrow's feed rows hanging off the licence update
+            # rather than off the sale a reader actually remembers.
+            #
+            # The account and the offer are written by several agreements — one
+            # buyer purchases repeatedly, and auto-renew mints a fresh agreement
+            # every month — and each card knows only its own thread. So they move
+            # forward only: a newer thread wins whoever writes it and in whatever
+            # order, an older one never does, and a gap left by a swallowed write
+            # is filled by whoever arrives and corrected by the next newer card.
+            # `remember_forward()` carries the three ways last-write-wins failed
+            # here.
+            anchor = thread_ts or ts
             for kind, identifier in card_subjects(event):
-                event_cards.remember(kind, identifier, ts, detail_type)
+                if kind == event_cards.AGREEMENT:
+                    event_cards.remember(kind, identifier, anchor, detail_type)
+                else:
+                    event_cards.remember_forward(kind, identifier, anchor, detail_type)
             if detail.get("eventName") == "StartChangeSet":
                 change_sets.remember(started_change_set_id(detail), ts)
         except Exception as error:

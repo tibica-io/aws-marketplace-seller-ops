@@ -75,6 +75,11 @@ def remember(kind, identifier, thread_ts, note=""):
 
     Overwritten rather than appended deliberately: a later card belongs under the
     most recent mention, which is the one a reader was most likely looking at.
+
+    Callers pass the *root* of the thread their card is in, never a reply's own
+    `ts`. Within one burst that keeps every card answering the sale rather than
+    answering each other; across bursts the key still moves on, which is what the
+    paragraph above is about.
     """
     key = _key(kind, identifier)
     thread_ts = (thread_ts or "").strip()
@@ -94,6 +99,86 @@ def remember(kind, identifier, thread_ts, note=""):
         return True
     except Exception as error:
         print(f"Could not remember card {thread_ts} for {key}: {error}")
+        return False
+
+
+def _seconds(thread_ts):
+    """A Slack `ts` as a number, or None when it is not one."""
+    try:
+        return float(thread_ts)
+    except (TypeError, ValueError):
+        return None
+
+
+def remember_forward(kind, identifier, thread_ts, note=""):
+    """Move a pointer, but only ever forwards. For keys shared across agreements.
+
+    `remember()` is last-write-wins, which is right for an agreement: that key
+    belongs to one story and the newest card in it is the one to answer. An
+    account and an offer are different. Several agreements write them — one buyer
+    purchases repeatedly, auto-renew mints a fresh agreement monthly — and each
+    card knows only its own thread, so last-write-wins lets whichever invocation
+    happens to run last decide, which is not the same as the newest.
+
+    Three ways that went wrong, each found by review on the pull request that
+    added this, and all three are the same bug seen from different sides:
+
+    1. A day-old agreement's `Ending` card wrote its own thread root and dragged
+       a buyer's next identification back into that old thread.
+    2. Writing the reply's own `ts` instead fixed nothing — Slack reparents a
+       reply's `ts` to its thread's root, so it still resolved to the old thread.
+       Wrong by a whole thread, not by one message.
+    3. Writing only from top-level cards fixed that and lost the repair: every
+       write here is swallowed, so a sale whose write failed left a gap, and an
+       older agreement's reply could then fill it first.
+
+    Forward-only answers all three at once. A newer thread always wins, whoever
+    writes it and in whatever order; an older one never does; and a gap is filled
+    by whoever arrives, then corrected the moment a newer card writes. That last
+    part matters because a missing account pointer is the one failure here that
+    produces no message at all — a customer identification with no card to answer
+    stays silent by design.
+
+    Ordering is on `thread_at`, a numeric copy of the `ts`, rather than on the
+    `ts` string: Slack's values are ordered and fixed-width today, so a string
+    comparison would work until the second count reaches eleven digits, and
+    nothing would notice until then. An item without `thread_at` predates this
+    and is replaceable, as is an expired one — DynamoDB serves those for up to
+    48 h after their stamp and `_read()` already treats them as absent.
+    """
+    key = _key(kind, identifier)
+    thread_ts = (thread_ts or "").strip()
+    if not (EVENT_CARD_TABLE and key and thread_ts):
+        return False
+
+    item = {
+        "account_id": {"S": key},
+        "thread_ts": {"S": thread_ts},
+        "detail_type": {"S": note or "-"},
+        "expires_at": {"N": str(int(time.time()) + RETENTION_SECONDS)},
+    }
+    condition = "attribute_not_exists(account_id) OR expires_at <= :now"
+    values = {":now": {"N": str(int(time.time()))}}
+
+    order = _seconds(thread_ts)
+    if order is not None:
+        item["thread_at"] = {"N": str(order)}
+        condition += " OR attribute_not_exists(thread_at) OR thread_at <= :at"
+        values[":at"] = {"N": str(order)}
+
+    try:
+        dynamodb_client.put_item(
+            TableName=EVENT_CARD_TABLE,
+            Item=item,
+            ConditionExpression=condition,
+            ExpressionAttributeValues=values,
+        )
+        return True
+    except dynamodb_client.exceptions.ConditionalCheckFailedException:
+        # A newer thread is already recorded. The ordinary outcome, not a fault.
+        return False
+    except Exception as error:
+        print(f"Could not move card pointer {thread_ts} for {key}: {error}")
         return False
 
 

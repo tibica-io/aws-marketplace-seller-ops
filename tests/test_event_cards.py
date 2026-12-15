@@ -12,7 +12,16 @@ import pytest
 import event_cards
 
 
+class ConditionalCheckFailedException(Exception):
+    """What botocore raises when a conditional write is declined."""
+
+
 class FakeDynamo:
+    # Mirrors the namespace botocore hangs off a real client, which
+    # `remember_if_absent()` catches by name.
+    class exceptions:
+        ConditionalCheckFailedException = ConditionalCheckFailedException
+
     def __init__(self, item=None, error=None):
         self.item = item
         self.error = error
@@ -21,7 +30,19 @@ class FakeDynamo:
     def put_item(self, **kwargs):
         if self.error:
             raise self.error
+        if "ConditionExpression" in kwargs and self.item and not self._replaceable(kwargs):
+            raise ConditionalCheckFailedException("declined")
         self.puts.append(kwargs)
+
+    def _replaceable(self, kwargs):
+        """`attribute_not_exists OR expired OR no thread_at OR not older`."""
+        if int(self.item.get("expires_at", {}).get("N", "0")) <= time.time():
+            return True
+        stored = self.item.get("thread_at")
+        if not stored:
+            return True
+        incoming = (kwargs.get("ExpressionAttributeValues") or {}).get(":at")
+        return bool(incoming) and float(incoming["N"]) >= float(stored["N"])
 
     def get_item(self, **kwargs):
         if self.error:
@@ -39,13 +60,18 @@ def fake(monkeypatch):
     return install
 
 
-def pointer(ts="1757000000.123456", expires_in=3600):
-    return {
+def pointer(ts="1757000000.123456", expires_in=3600, ordered=True):
+    item = {
         "account_id": {"S": "000000000001"},
         "thread_ts": {"S": ts},
         "detail_type": {"S": "Purchase Agreement Created - Proposer"},
         "expires_at": {"N": str(int(time.time()) + expires_in)},
     }
+    # `ordered=False` is an item written before shared pointers gained an order,
+    # or by `remember()`, which does not set one.
+    if ordered:
+        item["thread_at"] = {"N": ts}
+    return item
 
 
 class TestRemember:
@@ -89,6 +115,93 @@ class TestRemember:
         monkeypatch.setattr(event_cards, "EVENT_CARD_TABLE", "")
         assert event_cards.remember(event_cards.ACCOUNT, "000000000001", "1757000000.1") is False
         assert client.puts == []
+
+
+class TestRememberForward:
+    """A key several agreements write moves forward only.
+
+    One buyer purchases repeatedly and auto-renew mints a fresh agreement every
+    month, so the account and the offer are written by cards from different
+    threads, each knowing only its own. Last-write-wins lets whichever invocation
+    runs last decide, which is not the same as the newest — and an older winner
+    drags the next customer identification into a stale thread, or leaves a gap
+    that costs it entirely, since an identification with no card to answer stays
+    silent by design.
+    """
+
+    def test_writes_when_there_is_no_pointer(self, fake):
+        client = fake()
+        assert event_cards.remember_forward(
+            event_cards.ACCOUNT, "000000000001", "1757000000.123456", "X"
+        ) is True
+        assert client.puts[0]["Item"]["thread_ts"]["S"] == "1757000000.123456"
+
+    def test_records_an_order_beside_the_ts(self, fake):
+        """Numeric, not the `ts` string: Slack's values are fixed-width today, so
+        a string comparison works right up until the second count needs eleven
+        digits and then silently stops."""
+        client = fake()
+        event_cards.remember_forward(event_cards.ACCOUNT, "000000000001", "1757000000.123456")
+        assert client.puts[0]["Item"]["thread_at"]["N"] == "1757000000.123456"
+
+    def test_declines_an_older_thread(self, fake):
+        """A day-old agreement's `Ending` card carries its own thread's root."""
+        client = fake(item=pointer(ts="1757000900.000000"))
+        assert event_cards.remember_forward(
+            event_cards.ACCOUNT, "000000000001", "1757000000.111111"
+        ) is False
+        assert client.puts == []
+
+    def test_moves_to_a_newer_thread(self, fake):
+        client = fake(item=pointer(ts="1757000000.111111"))
+        assert event_cards.remember_forward(
+            event_cards.ACCOUNT, "000000000001", "1757000900.000000"
+        ) is True
+        assert client.puts[0]["Item"]["thread_ts"]["S"] == "1757000900.000000"
+
+    def test_rewriting_the_same_thread_is_allowed(self, fake):
+        """Every card in a burst carries the same root, and the second one must
+        not read as a fault."""
+        fake(item=pointer(ts="1757000000.123456"))
+        assert event_cards.remember_forward(
+            event_cards.ACCOUNT, "000000000001", "1757000000.123456"
+        ) is True
+
+    def test_replaces_an_expired_pointer(self, fake):
+        """DynamoDB serves an expired item for up to 48 h after its stamp, and
+        `thread_for()` already reads that as absent. Declining here would refuse
+        the write in exactly the window where the pointer is least useful."""
+        client = fake(item=pointer(ts="1757000900.000000", expires_in=-60))
+        assert event_cards.remember_forward(
+            event_cards.ACCOUNT, "000000000001", "1757000000.111111"
+        ) is True
+        assert client.puts[0]["Item"]["thread_ts"]["S"] == "1757000000.111111"
+
+    def test_replaces_a_pointer_written_before_there_was_an_order(self, fake):
+        """`remember()` writes no `thread_at`, and neither did anything before
+        this. Refusing those would freeze a key at whatever it held on deploy."""
+        client = fake(item=pointer(ts="1757000900.000000", ordered=False))
+        assert event_cards.remember_forward(
+            event_cards.ACCOUNT, "000000000001", "1757000000.111111"
+        ) is True
+        assert client.puts[0]["Item"]["thread_ts"]["S"] == "1757000000.111111"
+
+    def test_an_unorderable_ts_still_writes(self, fake):
+        """Nothing produces one, but losing the pointer is worse than losing the
+        ordering: a missing account pointer costs a whole identification."""
+        client = fake()
+        assert event_cards.remember_forward(
+            event_cards.ACCOUNT, "000000000001", "not-a-timestamp"
+        ) is True
+        assert "thread_at" not in client.puts[0]["Item"]
+
+    def test_a_real_failure_is_swallowed(self, fake):
+        """Same contract as everything else here: a lost pointer costs a thread,
+        a raised exception would cost the notification."""
+        fake(error=RuntimeError("throttled"))
+        assert event_cards.remember_forward(
+            event_cards.ACCOUNT, "000000000001", "1757000000.111111"
+        ) is False
 
 
 class TestKinds:
