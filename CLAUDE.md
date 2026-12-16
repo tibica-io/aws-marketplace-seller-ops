@@ -1454,17 +1454,27 @@ for two months.
 | `deploy.yml` | merge to `main`, or `workflow_dispatch` | `lambdas` + `catalog` jobs in the `production` environment; `infra` in `production-infra`, and only on an explicit dispatch |
 
 > [!IMPORTANT]
-> **There is no reviewer approval gate, and there cannot be one on this plan.**
-> GitHub restricts the *required reviewers* protection rule to public repositories and
-> Enterprise; `tibica-io` is on `team` and this repository is private, so a `PUT` to the
-> environments API returns `422 Please ensure the billing plan supports the required reviewers
-> protection rule`. Both environments exist for the deployment log and the branch policy only.
+> **Three things gate a deploy, and the first one only became possible when this repository
+> went public on 2026-12-15.**
 >
-> What actually gates a deploy, then: a **pull request review** — nothing reaches `main`
-> without one — plus a deployment branch policy naming `main`, so no other branch can assume
-> the role through these environments. Note `main` itself is **not** a protected branch, so a
-> direct push to it would deploy unreviewed. Protecting `main` is the one change that would
-> make the PR review a real gate rather than a convention.
+> 1. **Required reviewers on both environments.** GitHub restricts that protection rule to
+>    public repositories and Enterprise — while this repository was private on the `team`
+>    plan, a `PUT` to the environments API returned `422 Please ensure the billing plan
+>    supports the required reviewers protection rule`. Publishing lifted it, so a deploy now
+>    waits for a human to approve the run. `prevent_self_review` is deliberately **off**: the
+>    operator is the only reviewer, and turning it on would make every deploy unapprovable.
+> 2. **`main` is a protected branch**, with `enforce_admins` on — so there is no direct push
+>    to `main` at all, by anyone, and every change arrives through a pull request whose `test`
+>    and `build` checks passed against an up-to-date branch. Linear history, no force pushes,
+>    no branch deletion, conversations must be resolved.
+> 3. **A deployment branch policy naming `main`** on each environment, so no other branch can
+>    assume the deploy role through them.
+>
+> **Required approving reviews is deliberately `0`.** GitHub does not let you approve your own
+> pull request, so raising it to 1 would block every merge while the operator works alone —
+> it would not add a reviewer, it would remove the ability to ship. The environment approval
+> in (1) is the gate that actually works for one person: it is self-approvable, and it pauses
+> the deploy rather than the merge. Raise this to 1 the day a second maintainer appears.
 
 Two things make this safe to run unattended:
 
@@ -1497,8 +1507,11 @@ Setup, once, by hand (the full operator guide is `docs/setup.md`):
    --region us-east-1`
 2. Set the repository variable `AWS_DEPLOY_ROLE_ARN` to that stack's `RoleArn` output.
 3. Create GitHub Environments `production` and `production-infra`, each with a deployment
-   branch policy naming `main` and nothing else. Required reviewers are not available here —
-   see the note above.
+   branch policy naming `main` and nothing else, and each with the operator as a **required
+   reviewer** — available because the repository is public; see the note above.
+4. Protect `main`: required status checks `test` and `build`, strict, `enforce_admins` on,
+   linear history, no force pushes, no deletions. Leave required approving reviews at `0`
+   while there is one maintainer.
 
 **Two things `samconfig.toml` and the AWS CLI do that break a CI run**, both of which cost a
 failed deploy to find:
@@ -1567,7 +1580,7 @@ owns retained resources.
 
 ## Testing
 
-`pytest` — 535 tests, offline, under a second. `pip install -r requirements-dev.txt` first; the
+`pytest` — 607 tests, offline, about ten seconds. `pip install -r requirements-dev.txt` first; the
 system `python3` is 3.9 without boto3, so use a venv on 3.13 to match the runtime.
 
 ### Verifying a live deployment
