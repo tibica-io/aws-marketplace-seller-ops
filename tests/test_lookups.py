@@ -175,3 +175,157 @@ class TestDegradation:
         assert lookups.customer("000000000002") == "000000000002"
         lookups.reset()
         assert lookups.customer("000000000002") == "Renamed Ltd"
+
+
+class TestCustomerDomains:
+    """Every domain a buyer's addresses carry, not just the first.
+
+    `customer_domain()` stops at the first non-empty one, which is right for a
+    Slack details line and wrong for the CRM: a free-mail mailing address hides
+    a usable tax-address domain one field away, and the buyer is then created as
+    a placeholder whose domain is deliberately never replaced.
+    """
+
+    @staticmethod
+    def _buyer_with_two_addresses(fake_feeds, mailing_domain, tax_domain):
+        fake_feeds["AddressFeed_V1"] = fake_feeds["AddressFeed_V1"] + [
+            {
+                "address_id": "addr-mixed-mail=", "company_name": "",
+                "email_domain": mailing_domain, "country_code": "US",
+                "state_or_region": "CA", "city": "Springfield", "postal_code": "90000",
+                "address_line_1": "1 Example Street",
+                "valid_from": "2026-05-01T10:00:00Z", "insert_date": "2026-05-01T20:00:00Z",
+                "update_date": "2026-05-01T20:00:00Z", "delete_date": "",
+            },
+            {
+                "address_id": "addr-mixed-tax=", "company_name": "",
+                "email_domain": tax_domain, "country_code": "US",
+                "state_or_region": "CA", "city": "Springfield", "postal_code": "90000",
+                "address_line_1": "1 Example Street",
+                "valid_from": "2026-05-01T10:00:00Z", "insert_date": "2026-05-01T20:00:00Z",
+                "update_date": "2026-05-01T20:00:00Z", "delete_date": "",
+            },
+        ]
+        fake_feeds["AccountFeed_V1"] = fake_feeds["AccountFeed_V1"] + [
+            {
+                "account_id": "hash00000000000000000000000000000000mix1",
+                "aws_account_id": "000000000031",
+                "mailing_address_id": "addr-mixed-mail=",
+                "tax_address_id": "addr-mixed-tax=",
+                "tax_legal_name": "", "tax_registration_number": "",
+                "catalog": "AWSMarketplace", "encrypted_account_id": "",
+                "recipient_account_id": "", "owner_account_id": "",
+                "valid_from": "2026-05-01T10:00:00Z", "insert_date": "2026-05-01T15:00:00Z",
+                "update_date": "2026-05-01T15:00:00Z", "delete_date": "",
+            },
+        ]
+        import lookups as _lookups
+
+        _lookups.reset()
+
+
+    @staticmethod
+    def _with_revisions(fake_feeds, old_domain, current_domain):
+        """One account, two revisions pointing at different addresses.
+
+        The superseded row is listed first, as the feed's partition order
+        delivers it, so a helper that walks history returns it first.
+        """
+        fake_feeds["AddressFeed_V1"] = fake_feeds["AddressFeed_V1"] + [
+            {
+                "address_id": "addr-former-xxx=", "company_name": "",
+                "email_domain": old_domain, "country_code": "US",
+                "state_or_region": "CA", "city": "Springfield", "postal_code": "90000",
+                "address_line_1": "1 Example Street",
+                "valid_from": "2026-02-01T10:00:00Z", "insert_date": "2026-02-01T20:00:00Z",
+                "update_date": "2026-02-01T20:00:00Z", "delete_date": "",
+            },
+            {
+                "address_id": "addr-current-yyy=", "company_name": "",
+                "email_domain": current_domain, "country_code": "US",
+                "state_or_region": "CA", "city": "Springfield", "postal_code": "90000",
+                "address_line_1": "2 Example Street",
+                "valid_from": "2026-09-01T10:00:00Z", "insert_date": "2026-09-01T20:00:00Z",
+                "update_date": "2026-09-01T20:00:00Z", "delete_date": "",
+            },
+        ]
+        base = {
+            "account_id": "hash00000000000000000000000000000000rev1",
+            "aws_account_id": "000000000032",
+            "tax_address_id": "", "tax_legal_name": "", "tax_registration_number": "",
+            "catalog": "AWSMarketplace", "encrypted_account_id": "",
+            "recipient_account_id": "", "owner_account_id": "", "delete_date": "",
+        }
+        fake_feeds["AccountFeed_V1"] = fake_feeds["AccountFeed_V1"] + [
+            {**base, "mailing_address_id": "addr-former-xxx=",
+             "valid_from": "2026-02-01T10:00:00Z", "insert_date": "2026-02-01T15:00:00Z",
+             "update_date": "2026-02-01T15:00:00Z"},
+            {**base, "mailing_address_id": "addr-current-yyy=",
+             "valid_from": "2026-09-01T10:00:00Z", "insert_date": "2026-09-01T15:00:00Z",
+             "update_date": "2026-09-01T15:00:00Z"},
+        ]
+        import lookups as _lookups
+
+        _lookups.reset()
+
+    def test_lists_both_addresses_in_order(self, fake_feeds):
+        self._buyer_with_two_addresses(fake_feeds, "gmail.com", "acme.example")
+        assert lookups.customer_domains("000000000031") == ["gmail.com", "acme.example"]
+
+    def test_customer_domain_still_returns_only_the_first(self, fake_feeds):
+        """The Slack details line is unchanged — this is an addition, not a swap."""
+        self._buyer_with_two_addresses(fake_feeds, "gmail.com", "acme.example")
+        assert lookups.customer_domain("000000000031") == "gmail.com"
+
+    def test_reads_the_current_revision_only(self, fake_feeds):
+        """A superseded address must not outrank the one in force.
+
+        `account_address_ids()` gathers every address *any* revision pointed at,
+        which is right for deciding which rows belong to an account and wrong
+        here: it walks the feed oldest partition first, so a long-replaced
+        corporate domain would be chosen over today's, the CRM would match the
+        wrong company, and a company created from it would keep the stale
+        domain, since `domain` is never rewritten.
+        """
+        self._with_revisions(fake_feeds, old_domain="former.example",
+                             current_domain="acme.example")
+        assert lookups.customer_domains("000000000032") == ["acme.example"]
+
+    def test_a_skip_domain_on_a_superseded_address_does_not_veto(self, fake_feeds):
+        """`hubspot.preferred_domain()` lets one of our own domains win outright,
+        so a historical address carrying one would decline a real customer's sync
+        for good — AddressFeed identification fires once per buyer and is never
+        retried. Scoping to the current revision is what keeps that veto honest.
+        """
+        self._with_revisions(fake_feeds, old_domain="ours.example",
+                             current_domain="acme.example")
+        assert lookups.customer_domains("000000000032") == ["acme.example"]
+
+    def test_an_undelivered_current_address_reads_as_no_domain(self, fake_feeds):
+        """A known gap, pinned so a change to it is deliberate.
+
+        Accounts land ~00:37 and addresses ~05:56, so an account revised to point
+        at a new address is readable for hours before that address is, and a
+        domain already on file goes unused in that window. Long-standing
+        `customer_domain()` behaviour, not new here. A history fallback has to
+        rank revisions, and that ranking is what this function has repeatedly got
+        wrong, so closing it properly is its own change.
+        """
+        self._with_revisions(fake_feeds, old_domain="acme.example",
+                             current_domain="pending.example")
+        fake_feeds["AddressFeed_V1"] = [
+            row for row in fake_feeds["AddressFeed_V1"]
+            if row["address_id"] != "addr-current-yyy="
+        ]
+        import lookups as _lookups
+
+        _lookups.reset()
+        assert lookups.customer_domains("000000000032") == []
+
+    def test_gathers_both_fields_of_the_current_revision(self, fake_feeds):
+        """Account 1's newer revision points at `addr-second-ccc=`."""
+        assert lookups.customer_domains("000000000001") == ["northwind.example"]
+
+    def test_empty_for_an_unknown_account(self, fake_feeds):
+        assert lookups.customer_domains("999999999999") == []
+        assert lookups.customer_domains("") == []

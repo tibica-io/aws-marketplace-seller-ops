@@ -3,9 +3,9 @@
 Every agreement, license and offer event names an AWS account, and that account
 is almost always a company the CRM already knows. Measured over all 60 accounts
 in the feeds: 25 are our own or AWS's, **17 already exist as HubSpot companies**,
-and only 18 do not — 13 of those being free-mail or no-domain buyers we
-deliberately never create. So this is enrichment of records that already exist,
-not a bulk import, and the create path is the rare one.
+and only 18 do not — 13 of those being free-mail or no-domain buyers. So this
+is enrichment of records that already exist, not a bulk import, and the create
+path is the rare one.
 
 Three facts from that measurement shape everything here.
 
@@ -114,6 +114,19 @@ AGREEMENTS = "aws_marketplace_agreements"
 OFFERS = "aws_marketplace_offers"
 PRODUCTS = "aws_marketplace_products"
 
+# The name of a company created for a buyer who gave AWS neither a company name
+# nor a domain that names an organisation — a person on free mail, typically.
+# The AWS account id is the one durable fact we hold about them, and declining to
+# create anything lost it. Recognised by its prefix, so a real name that arrives
+# later can replace it; see `_updates()`.
+PLACEHOLDER_NAME_PREFIX = "Unknown AWS customer "
+
+# The portal requires every company to have a website, and a company's domain is
+# its identity there, so a placeholder gets one of its own: unique because it
+# carries the account id, and under `.invalid` (RFC 2606) so it can never be a
+# real company's domain or match anybody's email address.
+PLACEHOLDER_DOMAIN_SUFFIX = "unknown-aws-customer.invalid"
+
 # The value added to the existing `aws_data_source` enumeration, so a company
 # this stack created is distinguishable from one an infrastructure scan found.
 DATA_SOURCE_VALUE = "aws_marketplace"
@@ -145,6 +158,7 @@ CHANGE_LABELS = {
     IS_CUSTOMER: "marked a customer",
     PRIMARY_ACCOUNT: "AWS account",
     ALL_ACCOUNTS: "AWS account",
+    "name": "company name",
 }
 
 
@@ -261,6 +275,18 @@ def _search_values(aws_account_id):
     return [padded] if stripped == padded else [padded, stripped]
 
 
+def placeholder_name(aws_account_id):
+    return f"{PLACEHOLDER_NAME_PREFIX}{aws_account_id}"
+
+
+def placeholder_domain(aws_account_id):
+    return f"{aws_account_id}.{PLACEHOLDER_DOMAIN_SUFFIX}"
+
+
+def is_placeholder(name):
+    return _clean(name).startswith(PLACEHOLDER_NAME_PREFIX)
+
+
 def is_own(domain):
     """True for our own accounts and AWS's, which are not customers at all.
 
@@ -288,6 +314,38 @@ def usable_domain(domain):
     if domain in FREE_EMAIL_DOMAINS or domain in SKIP_DOMAINS:
         return ""
     return domain
+
+
+def preferred_domain(domains):
+    """The one domain to identify a buyer by, from every address they carry.
+
+    A buyer has as many candidate domains as their account has addresses, and
+    taking the first one is how a usable domain gets hidden. A buyer who signed
+    up from free mail but whose tax address carries their real corporate domain
+    was identified by the free-mail domain, which `usable_domain()` rejects as
+    naming nobody — so they matched nothing in the CRM and, once `_create()`
+    learned to make placeholders, were created as one permanently: a
+    placeholder's domain is deliberately never replaced.
+
+    **One of our own domains anywhere wins outright**, ahead of any usable one.
+    `is_own()` is a stronger rejection than `usable_domain()` and must not be
+    escaped by a second address: an account of ours that happens to carry an
+    external tax domain is still not a customer, and creating it as one puts
+    our own company on our own customer list.
+    """
+    cleaned = []
+    for domain in domains or ():
+        domain = _clean(domain).lower().lstrip("@")
+        if domain and domain not in cleaned:
+            cleaned.append(domain)
+
+    for domain in cleaned:
+        if is_own(domain):
+            return domain
+    for domain in cleaned:
+        if usable_domain(domain):
+            return domain
+    return cleaned[0] if cleaned else ""
 
 
 def _api(method, path, payload=None):
@@ -434,15 +492,25 @@ def _merge_list(existing, additions):
     return "\n".join(ordered) if ordered != current else None
 
 
-def _updates(properties, aws_account_id, fields, lists):
+def _updates(properties, aws_account_id, fields, lists, name=""):
     """Which properties actually need writing, given what the record already holds.
 
     Anything already populated by another source is left alone. `domain`, `name`
-    and `aws_data_source` are never in here at all: the CRM's values for those
-    are better than the feed's, measurably so.
+    and `aws_data_source` are never written to a real record: the CRM's values
+    for those are better than the feed's, measurably so.
+
+    A placeholder's `name` is the one exception, because it is ours and says
+    nothing: it takes a real company name the first time one arrives. Its
+    `domain` is not filled in later. The record was found by account id, so no
+    domain search ran, and writing one could give it the domain of a company the
+    CRM already holds — two records sharing an identity, which is a merge for a
+    human to decide.
     """
     updates = {}
     padded = account_key(aws_account_id)
+
+    if is_placeholder(properties.get("name")) and _clean(name) and not is_placeholder(name):
+        updates["name"] = _clean(name)
 
     if padded:
         # Only when empty. Overwriting would move a company's primary account to
@@ -479,13 +547,18 @@ def _updates(properties, aws_account_id, fields, lists):
     return updates
 
 
-def record(aws_account_id, domain="", name="", fields=None, lists=None):
+def record(aws_account_id, domain="", name="", fields=None, lists=None, identified=False):
     """Find or create the buyer's company and merge what we know into it.
 
     Returns a result describing what happened, so the caller can put a line in
     Slack when it is worth saying — see `summary_line()`. Doing nothing is a
     normal outcome, not a fault: an unconfigured token, one of our own accounts,
-    or a buyer with no usable domain and no existing record all land there.
+    or a buyer with no usable domain who has not been identified yet all land
+    there.
+
+    `identified` means the buyer's address has landed, so the domain passed in is
+    the final word rather than "not delivered yet". Only then may a buyer with no
+    usable domain get a placeholder company — see `_create()`.
     """
     if not HUBSPOT_TOKEN:
         return _result(DECLINED, reason="no token configured")
@@ -517,7 +590,7 @@ def record(aws_account_id, domain="", name="", fields=None, lists=None):
 
         created = False
         if not company_id:
-            company_id, properties, failure = _create(padded, domain, name)
+            company_id, properties, failure = _create(padded, domain, name, identified)
             if not company_id:
                 # Declining and failing look identical from here — both produce no
                 # company — and conflating them is what made a rejected create
@@ -534,7 +607,7 @@ def record(aws_account_id, domain="", name="", fields=None, lists=None):
             # company was created.
             created = True
 
-        updates = _updates(properties, padded, fields, lists)
+        updates = _updates(properties, padded, fields, lists, name)
         if updates:
             if not _api(
                 "PATCH", f"/crm/v3/objects/companies/{company_id}", {"properties": updates}
@@ -555,27 +628,34 @@ def record(aws_account_id, domain="", name="", fields=None, lists=None):
         return _result(FAILED, reason=str(error)[:200])
 
 
-def _create(aws_account_id, domain, name):
+def _create(aws_account_id, domain, name, identified=False):
     """Create a company for a buyer the CRM has never seen.
 
     Returns `(id, properties, failure)`. The third value separates "we chose not
     to" from "the CRM refused", which produce the same empty id and must not
     produce the same silence.
 
-    **We decline far more often than we create.** HubSpot requires a domain, and
-    a domain that names a mail provider or ourselves is worse than none at all —
-    it would attach this buyer's marketplace history to a record shared with
-    unrelated accounts. 13 of the 18 unmatched accounts are in exactly that
-    state, so silence is the common path and the right one. The purchase is
-    still in Slack either way.
+    **A domain that names a mail provider or ourselves is never written.** It
+    would make HubSpot treat this buyer as the same company as every other
+    account on that domain — 10 of our 60 sit on one free-mail provider alone.
+
+    **Without one, an identified buyer still gets a company, named as a
+    placeholder.** 13 of the 18 unmatched accounts are free-mail or no-domain
+    buyers, and declining lost their AWS account id, which is the one durable
+    fact we hold about them. HubSpot needs a name or a domain, not both.
+
+    An unidentified buyer is still declined. On the events path a first-time
+    buyer has no domain only because their address has not landed yet, and a
+    repeat buyer whose company is known to the CRM by domain alone would be
+    duplicated by a placeholder created then — the one failure here that needs
+    a human to undo.
     """
     domain = usable_domain(domain)
-    if not domain:
-        print(f"HubSpot: no company for {aws_account_id}, no domain that names an organisation")
+    if not (domain or identified):
+        print(f"HubSpot: no company for {aws_account_id} yet, no domain that names an organisation")
         return "", {}, ""
 
     properties = {
-        "domain": domain,
         PRIMARY_ACCOUNT: aws_account_id,
         ALL_ACCOUNTS: aws_account_id,
         ACCOUNTS_COUNT: 1,
@@ -585,9 +665,15 @@ def _create(aws_account_id, domain, name):
     }
     # Only a real company_name is a name, the same rule the Slack cards follow.
     # HubSpot fills a blank one from the domain itself, which is a better guess
-    # than ours would be.
+    # than ours would be. With no real domain there is nothing to fill it from,
+    # so the placeholder says plainly that we do not know.
     if _clean(name):
         properties["name"] = _clean(name)
+    elif not domain:
+        properties["name"] = placeholder_name(aws_account_id)
+    domain = domain or placeholder_domain(aws_account_id)
+    properties["domain"] = domain
+    properties["website"] = f"https://{domain}"
 
     created = _api("POST", "/crm/v3/objects/companies", {"properties": properties})
     company_id = (created or {}).get("id") or ""

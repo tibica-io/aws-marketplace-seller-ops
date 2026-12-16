@@ -757,8 +757,9 @@ different company names, `amazon.com` covers 5. `find_company()` therefore match
 `primary_aws_account_id`, then `aws_account_ids_all`, and only then on domain, sequentially
 rather than as one OR'd query: HubSpot would return whichever match *it* thought most
 relevant, and a domain match is the weaker claim. A free-mail or configured-skip domain is
-never used to match at all, and never creates a company —
-13 of the 18 unmatched accounts are in exactly that state, so declining is the common path.
+never used to match and never written to a company — 13 of the 18 unmatched accounts are in
+exactly that state. Those buyers still get a company once identified, under a placeholder
+name; see "Placeholder companies" below.
 
 **Leading zeros are already stripped in the portal, inconsistently.** One company holds an
 11-digit `primary_aws_account_id` for a buyer whose real id starts with a zero, while
@@ -799,8 +800,101 @@ claim on the list:
 3. `domain` **EQ** — only if the domain names an organisation. Skipped entirely for free mail
    and our own domains, so it is never reached for 34 of the 60 accounts.
 
+**Which domain, though — a buyer has as many as their account has addresses.**
+`lookups.customer_domain()` stops at the first non-empty one, mailing before tax, which is
+right for a Slack details line and wrong here: a buyer who signed up from free mail but whose
+*tax* address carries their real corporate domain was identified by the free-mail one, which
+`usable_domain()` then rejects as naming nobody. They matched nothing, and once `_create()`
+learned to make placeholders that mistake became permanent — a placeholder's domain is
+deliberately never replaced. `lookups.customer_domains()` returns both domains the account's
+addresses carry and `hubspot.preferred_domain()` picks: **one of our own domains wins
+outright**, then the first usable one, then the first at all. The own-domain priority is not
+decoration — `is_own()` is a stronger rejection than `usable_domain()` and must not be escaped
+by a second address, or an account of ours carrying an external tax domain is created as a
+customer and our own company lands on our own customer list.
+
+**`customer_domains()` reads the current revision only, and must not be rewritten to use
+`account_address_ids()`.** The two look interchangeable and are not. `account_address_ids()`
+gathers every address *any* revision has pointed at, which is what deciding row ownership
+needs; it walks the feed in partition order, **oldest first**, which is the worst available
+order for deciding what to call a buyer today. Built that way, a superseded corporate domain
+outranks the current mailing and tax addresses, so the CRM matches the wrong company and a
+company created from it keeps the stale domain for good. The own-domain veto makes that worse
+rather than safer: one long-replaced address carrying a skip domain would decline a real
+customer's sync permanently, since AddressFeed identification fires once per buyer and is
+never retried. `_index()` already resolves an account ref to its newest revision, so reading
+`mailing_address_id` and `tax_address_id` off that row is both simpler and correct.
+`customer_domain()` is now the first of this list, so the Slack hint and the CRM's choice
+cannot drift apart.
+
+**Known gap: a pointer into an address row that has not landed reads as no domain.** Accounts
+land ≈00:37 and addresses ≈05:56, so an account revised to point at a new address is readable
+for hours before that address is, and in that window a corporate domain already on file goes
+unused — which on the AddressFeed path can mean a placeholder for a buyer we could have named.
+This is long-standing `customer_domain()` behaviour, not something the CRM work introduced, and
+it is pinned by `test_an_undelivered_current_address_reads_as_no_domain` so changing it is
+deliberate.
+
+**It was closed with a history fallback for one commit, and that is worth knowing about before
+trying again.** Falling back to earlier revisions means *ranking* revisions, which is the thing
+this function has got wrong three times. Reversing `account_address_ids()` looks newest-first
+and is not: it reads tax before mailing, and its dedup-by-first-seen sinks an address that is
+still current but was first seen long ago. It also re-opens the veto — with no current address
+resolving, a long-replaced skip domain decides the account through
+`hubspot.preferred_domain()`. And "no domain from the current revision" is not the same
+question as "the row has not landed": a delivered address with a blank `email_domain` is
+settled information, so reviving history there is simply wrong. A real fix walks revisions
+newest-first by the same ranking key `_index()` already uses, per revision, mailing before
+tax, and only when a pointer names a row that is genuinely absent.
+
+> [!NOTE]
+> **"Current revision" here means greatest `update_date`, not greatest `valid_from`.** They do
+> disagree, and the gap between the two ways of counting that is the point. Measured over the
+> whole account feed — 162 rows, 64 accounts, 60 with more than one revision — the two rankings
+> pick a **different address for 5 of those 60**, and every revision carries a `valid_from`
+> while no account's revisions share an `update_date`, so it is a real ordering difference and
+> not a tie-break artefact.
+>
+> **It changes almost nothing that anyone reads, though.** Re-resolving every account under a
+> `valid_from` ranking moves **1 of 64** `customer()` labels, moves **no domain at all**, and
+> neither gains nor loses a single `company_name`. Different revisions of one account mostly
+> point at addresses carrying the same domain, so the address-level count overstates the
+> user-visible effect by five to one. Quote the second pair of numbers, not the first.
+>
+> Bi-temporally `valid_from` is the better claim about what is in force — `update_date` only
+> says when AWS last wrote the row — and `_index()` ranks every lookup in the module by
+> `update_date`, so changing it means moving `customer()`, `company_name()`, `product_title()`
+> and `offer_name()` together. For one label and no domains, that is not worth the blast
+> radius today. Re-measure before concluding otherwise: the argument is the numbers, not the
+> principle.
+
 At most three calls, and only on the way to a miss; one call in the common case. On a miss
-with no usable domain, nothing is created and nothing is written.
+with no usable domain, the events path creates nothing; the AddressFeed path creates a
+placeholder.
+
+### Placeholder companies
+
+A buyer on free mail (or with no address domain at all) used to be declined outright, which
+threw away their AWS account id — the one durable fact we hold about them, and the key every
+later event matches on. `record(…, identified=True)` now creates a company for them anyway:
+
+- **Named `Unknown AWS customer <account id>`** unless AWS gave a real `company_name`, with
+  **domain `<account id>.unknown-aws-customer.invalid`** and website `https://` that. The
+  portal requires a website, and a company domain is identity there, so it must be unique per
+  buyer: never `gmail.com`, or every gmail buyer would collapse into one record and attract
+  every gmail contact. `.invalid` is reserved (RFC 2606), so it can never be a real company's
+  domain or match anyone's email.
+- **Only on the AddressFeed path.** `identified` means the address has landed, so an unusable
+  domain is final rather than late. On the events path a first-time buyer has no domain only
+  because ① lags ②, and a repeat buyer known to the CRM by domain alone would be duplicated by
+  a placeholder created then.
+- **A placeholder is the one record whose `name` gets written later.** It is ours and says
+  nothing, so a real company name replaces it the first time one arrives. Its `domain` is
+  **not** replaced later: the record was found by account id, so no domain search ran, and
+  the new domain could already belong to another company. Two records sharing a domain is a merge
+  for a human, not something to write. A real record is still never touched.
+- Buyers declined before this change are not backfilled: the address has already landed, and
+  the identification fires only on rows past the watermark. Create those by hand.
 
 ### Every property this stack can write
 
@@ -809,8 +903,9 @@ Nothing outside this table is ever touched — not `lifecyclestage`, not the own
 
 | Property | On create | On an existing company |
 | :--- | :--- | :--- |
-| `domain` | set from the feed | **never written** |
-| `name` | set, only if a real `company_name` resolved | **never written** |
+| `domain` | set from the feed; `<id>.unknown-aws-customer.invalid` for a placeholder | **never written** |
+| `website` | `https://` + the domain above | **never written** |
+| `name` | the real `company_name`, else a placeholder when there is no domain | **never written**, unless it is a placeholder |
 | `aws_data_source` | set to `aws_marketplace` | **never written** |
 | `primary_aws_account_id` | set | written **only when empty** |
 | `aws_account_ids_all` | set | appended, deduplicated |
@@ -872,7 +967,12 @@ they are kept empty on purpose rather than by oversight:
 - **On the AddressFeed path it runs *before* the thread-pointer check**, deliberately. An
   identification with no card to answer stays silent, but the CRM record is worth having
   either way: that address landing is the only moment a first-time buyer becomes nameable at
-  all.
+  all. **The silence is for the identification and never for a failure.** `notable()` promises
+  every failure reaches the channel precisely because they are all swallowed, and the `continue`
+  on a missing card used to drop that line with it — so a bad token or a property missing from
+  the portal was invisible for exactly the first-time buyers this sync exists for. A `FAILED`
+  result now posts on its own, top-level, with no card to thread under. A `DECLINED` one still
+  says nothing: declining a free-mail buyer is the common and correct outcome.
 - **A first-time buyer's entire event burst is lost, so ① backfills the history.** There is
   no company to write to when the ② subscription, licence and offer events fire — the buyer
   has no usable domain until their address lands ~17 h later, and one business action
@@ -901,7 +1001,7 @@ result rather than an id, and `hubspot.notable()` decides whether it is worth sa
 | an agreement, offer, product, first-subscription date or account id changed | 🔗 threaded reply under the card |
 | the write **failed** | ⚠️ threaded reply |
 | only `last_event` / `last_event_date` / `aws_source_account_ref` moved | **nothing** |
-| declined — free mail, one of ours, nothing to change | **nothing** |
+| declined — one of ours, or not yet identified with no usable domain | **nothing** |
 
 - **The routine filter is the whole design.** `last_event` moves on *every* customer event, so
   announcing an update as such would add a Slack message to every card in the channel to
@@ -1427,17 +1527,27 @@ for two months.
 | `deploy.yml` | merge to `main`, or `workflow_dispatch` | `lambdas` + `catalog` jobs in the `production` environment; `infra` in `production-infra`, and only on an explicit dispatch |
 
 > [!IMPORTANT]
-> **There is no reviewer approval gate, and there cannot be one on this plan.**
-> GitHub restricts the *required reviewers* protection rule to public repositories and
-> Enterprise; `tibica-io` is on `team` and this repository is private, so a `PUT` to the
-> environments API returns `422 Please ensure the billing plan supports the required reviewers
-> protection rule`. Both environments exist for the deployment log and the branch policy only.
+> **Three things gate a deploy, and the first one only became possible when this repository
+> went public on 2026-12-15.**
 >
-> What actually gates a deploy, then: a **pull request review** — nothing reaches `main`
-> without one — plus a deployment branch policy naming `main`, so no other branch can assume
-> the role through these environments. Note `main` itself is **not** a protected branch, so a
-> direct push to it would deploy unreviewed. Protecting `main` is the one change that would
-> make the PR review a real gate rather than a convention.
+> 1. **Required reviewers on both environments.** GitHub restricts that protection rule to
+>    public repositories and Enterprise — while this repository was private on the `team`
+>    plan, a `PUT` to the environments API returned `422 Please ensure the billing plan
+>    supports the required reviewers protection rule`. Publishing lifted it, so a deploy now
+>    waits for a human to approve the run. `prevent_self_review` is deliberately **off**: the
+>    operator is the only reviewer, and turning it on would make every deploy unapprovable.
+> 2. **`main` is a protected branch**, with `enforce_admins` on — so there is no direct push
+>    to `main` at all, by anyone, and every change arrives through a pull request whose `test`
+>    and `build` checks passed against an up-to-date branch. Linear history, no force pushes,
+>    no branch deletion, conversations must be resolved.
+> 3. **A deployment branch policy naming `main`** on each environment, so no other branch can
+>    assume the deploy role through them.
+>
+> **Required approving reviews is deliberately `0`.** GitHub does not let you approve your own
+> pull request, so raising it to 1 would block every merge while the operator works alone —
+> it would not add a reviewer, it would remove the ability to ship. The environment approval
+> in (1) is the gate that actually works for one person: it is self-approvable, and it pauses
+> the deploy rather than the merge. Raise this to 1 the day a second maintainer appears.
 
 Two things make this safe to run unattended:
 
@@ -1470,8 +1580,11 @@ Setup, once, by hand (the full operator guide is `docs/setup.md`):
    --region us-east-1`
 2. Set the repository variable `AWS_DEPLOY_ROLE_ARN` to that stack's `RoleArn` output.
 3. Create GitHub Environments `production` and `production-infra`, each with a deployment
-   branch policy naming `main` and nothing else. Required reviewers are not available here —
-   see the note above.
+   branch policy naming `main` and nothing else, and each with the operator as a **required
+   reviewer** — available because the repository is public; see the note above.
+4. Protect `main`: required status checks `test` and `build`, strict, `enforce_admins` on,
+   linear history, no force pushes, no deletions. Leave required approving reviews at `0`
+   while there is one maintainer.
 
 **Two things `samconfig.toml` and the AWS CLI do that break a CI run**, both of which cost a
 failed deploy to find:
@@ -1540,7 +1653,7 @@ owns retained resources.
 
 ## Testing
 
-`pytest` — 516 tests, offline, under a second. `pip install -r requirements-dev.txt` first; the
+`pytest` — 622 tests, offline, about ten seconds. `pip install -r requirements-dev.txt` first; the
 system `python3` is 3.9 without boto3, so use a venv on 3.13 to match the runtime.
 
 ### Verifying a live deployment

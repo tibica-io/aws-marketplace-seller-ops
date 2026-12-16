@@ -224,6 +224,39 @@ class TestIdentifications:
         assert handler.post_identifications([self.address(fake_feeds)], sns(feeds.ADDRESS_FEED)) == 0
         assert rig["posts"] == []
 
+    def test_a_failed_crm_write_is_not_silenced_by_the_missing_card(
+        self, rig, fake_feeds, monkeypatch
+    ):
+        """The silence is for the identification, never for a failure.
+
+        `hubspot.notable()` promises every failure reaches the channel precisely
+        because they are all swallowed, and the buyers with no card are the
+        first-time ones this sync exists for. Inheriting the silence here is how
+        a bad token or a property missing from the portal would stay invisible.
+        """
+        monkeypatch.setattr(handler.event_cards, "thread_for", lambda kind, account: "")
+        monkeypatch.setattr(
+            handler.hubspot, "record",
+            lambda *a, **k: {"action": handler.hubspot.FAILED, "reason": "property missing"},
+        )
+        assert handler.post_identifications([self.address(fake_feeds)], sns(feeds.ADDRESS_FEED)) == 1
+        assert len(rig["posts"]) == 1
+        assert "property missing" in str(rig["posts"][0]["blocks"])
+        assert rig["posts"][0]["broadcast"] is False
+
+    def test_a_declined_crm_write_stays_silent_without_a_card(
+        self, rig, fake_feeds, monkeypatch
+    ):
+        """Declining to create a company for a free-mail buyer is the common and
+        correct outcome, not news — it must not start posting messages of its own."""
+        monkeypatch.setattr(handler.event_cards, "thread_for", lambda kind, account: "")
+        monkeypatch.setattr(
+            handler.hubspot, "record",
+            lambda *a, **k: {"action": handler.hubspot.DECLINED, "reason": "free mail"},
+        )
+        assert handler.post_identifications([self.address(fake_feeds)], sns(feeds.ADDRESS_FEED)) == 0
+        assert rig["posts"] == []
+
     def test_an_address_no_account_points_at_is_skipped(self, rig, fake_feeds,
                                                         monkeypatch):
         monkeypatch.setattr(handler.event_cards, "thread_for", lambda kind, account: "ts-parent")

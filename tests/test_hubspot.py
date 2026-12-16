@@ -346,6 +346,7 @@ def test_a_new_company_is_created_from_a_real_domain(api):
 
     properties = creates(api)[0]["payload"]["properties"]
     assert properties["domain"] == "newbuyer.example"
+    assert properties["website"] == "https://newbuyer.example"
     assert properties["name"] == "New Buyer Ltd"
     assert properties[hubspot.PRIMARY_ACCOUNT] == "000000000012"
     assert properties[hubspot.DATA_SOURCE] == hubspot.DATA_SOURCE_VALUE
@@ -356,6 +357,90 @@ def test_no_company_is_created_for_a_free_mail_buyer(api):
     # the common path here, and the right one.
     assert hubspot.record("000000000012", domain="gmail.com")["action"] == hubspot.DECLINED
     assert creates(api) == []
+
+
+def test_an_identified_free_mail_buyer_gets_a_placeholder_company(api):
+    # Declining lost the AWS account id, the one durable fact we hold about a
+    # buyer on free mail. The domain is still never written: it would make every
+    # account on that mail provider look like one company.
+    result = hubspot.record("000000000012", domain="gmail.com", identified=True)
+
+    properties = creates(api)[0]["payload"]["properties"]
+    assert result["action"] == hubspot.CREATED
+    assert properties["name"] == "Unknown AWS customer 000000000012"
+    assert properties["domain"] == "000000000012.unknown-aws-customer.invalid"
+    assert properties["website"] == "https://000000000012.unknown-aws-customer.invalid"
+    assert properties[hubspot.PRIMARY_ACCOUNT] == "000000000012"
+    assert properties[hubspot.ALL_ACCOUNTS] == "000000000012"
+    assert properties[hubspot.DATA_SOURCE] == hubspot.DATA_SOURCE_VALUE
+
+
+def test_an_identified_buyer_with_no_domain_at_all_gets_a_placeholder_too(api):
+    hubspot.record("000000000012", domain="", identified=True)
+
+    assert creates(api)[0]["payload"]["properties"]["name"].startswith(
+        hubspot.PLACEHOLDER_NAME_PREFIX
+    )
+
+
+def test_a_real_company_name_beats_the_placeholder(api):
+    hubspot.record("000000000012", domain="gmail.com", name="Free Mail Ltd", identified=True)
+
+    properties = creates(api)[0]["payload"]["properties"]
+    assert properties["name"] == "Free Mail Ltd"
+    assert properties["domain"] == "000000000012.unknown-aws-customer.invalid"
+
+
+def test_an_unidentified_free_mail_buyer_is_still_declined(api):
+    # On the events path a new buyer's address has not landed yet; a placeholder
+    # made then would duplicate a company the CRM knows by domain alone.
+    assert hubspot.record("000000000012", domain="")["action"] == hubspot.DECLINED
+    assert creates(api) == []
+
+
+def placeholder_company(api, **extra):
+    api["responses"]["search:primary_aws_account_id"] = {
+        "results": [
+            {
+                "id": "77",
+                "properties": {
+                    "name": "Unknown AWS customer 000000000012",
+                    "domain": "000000000012.unknown-aws-customer.invalid",
+                    hubspot.PRIMARY_ACCOUNT: "000000000012",
+                    hubspot.ALL_ACCOUNTS: "000000000012",
+                    **extra,
+                },
+            }
+        ]
+    }
+
+
+def test_placeholder_domains_are_unique_per_account(api):
+    hubspot.record("000000000012", domain="gmail.com", identified=True)
+    hubspot.record("000000000013", domain="gmail.com", identified=True)
+
+    domains = [call["payload"]["properties"]["domain"] for call in creates(api)]
+    assert len(set(domains)) == 2
+
+
+def test_a_placeholder_takes_a_real_name_when_one_arrives(api):
+    placeholder_company(api)
+
+    result = hubspot.record("000000000012", domain="gmail.com", name="New Buyer Ltd")
+
+    assert patches(api)[0]["payload"]["properties"] == {"name": "New Buyer Ltd"}
+    assert hubspot.notable(result) is True
+
+
+def test_a_placeholder_is_never_given_a_domain_later(api):
+    # Found by account id, so no domain search ran: the domain may already
+    # belong to another company, and two records sharing one is a human's merge.
+    placeholder_company(api)
+
+    result = hubspot.record("000000000012", domain="newbuyer.example", identified=True)
+
+    assert patches(api) == []
+    assert result["action"] == hubspot.UNCHANGED
 
 
 def test_no_company_is_created_without_a_name(api):
@@ -689,3 +774,43 @@ def test_a_genuinely_new_entry_still_sets_the_order(api):
         "agmt-older",
         "agmt-newer",
     ]
+
+
+# `preferred_domain()` — choosing one domain out of every address a buyer carries.
+# Taking the first is how a usable domain got hidden behind a free-mail one, and
+# once `_create()` learned to make placeholders that mistake became permanent:
+# a placeholder's domain is deliberately never replaced.
+
+
+def test_a_usable_domain_wins_over_a_free_mail_one_listed_first():
+    assert hubspot.preferred_domain(["gmail.com", "acme.example"]) == "acme.example"
+
+
+def test_the_first_usable_domain_wins_when_several_are_usable():
+    assert hubspot.preferred_domain(["acme.example", "other.example"]) == "acme.example"
+
+
+def test_free_mail_is_still_returned_when_it_is_all_there_is():
+    """So `record()` still sees a domain and declines for the documented reason,
+    rather than being handed "" and declining for a vaguer one."""
+    assert hubspot.preferred_domain(["gmail.com", "aol.com"]) == "gmail.com"
+
+
+def test_one_of_our_own_domains_wins_outright(monkeypatch):
+    """`is_own()` is a stronger rejection than `usable_domain()` and must not be
+    escaped by a second address. An account of ours carrying an external tax
+    domain is still not a customer; creating it as one puts our own company on
+    our own customer list."""
+    monkeypatch.setattr(hubspot, "SKIP_DOMAINS", frozenset({"ours.example"}))
+    assert hubspot.preferred_domain(["acme.example", "ours.example"]) == "ours.example"
+    assert hubspot.preferred_domain(["ours.example", "acme.example"]) == "ours.example"
+
+
+def test_domains_are_normalised_and_deduplicated():
+    assert hubspot.preferred_domain(["  @ACME.example ", "acme.example"]) == "acme.example"
+
+
+def test_no_domains_at_all():
+    assert hubspot.preferred_domain([]) == ""
+    assert hubspot.preferred_domain(None) == ""
+    assert hubspot.preferred_domain(["", "   "]) == ""

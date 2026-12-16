@@ -96,17 +96,64 @@ def customer(account_ref):
 
 
 def customer_domain(account_ref):
-    """Email domain on a customer's address, as a hint next to an unnamed account."""
+    """Email domain on a customer's address, as a hint next to an unnamed account.
+
+    The first of `customer_domains()`, so the Slack hint and the CRM's choice can
+    never disagree about what this account's addresses say.
+    """
+    domains = customer_domains(account_ref)
+    return domains[0] if domains else ""
+
+
+def customer_domains(account_ref):
+    """Both email domains the customer's *current* addresses carry, mailing first.
+
+    `customer_domain()` returns only the first, which is right for a Slack hint
+    and wrong for the CRM: a buyer who signed up from free mail but whose tax
+    address carries their real corporate domain is identified by the free-mail
+    one, which `hubspot.usable_domain()` rejects as naming nobody — so a good
+    domain one field away is never seen and the buyer becomes a placeholder
+    whose domain is never replaced.
+
+    **The current revision only, deliberately — not `account_address_ids()`.**
+    That helper gathers every address *any* revision has pointed at, which is
+    right for deciding which rows belong to an account and wrong for deciding
+    what to call them now. It walks the feed in partition order, oldest first,
+    so a superseded corporate domain would outrank the current mailing and tax
+    addresses: the CRM would match the wrong company, and a company created
+    from it would keep that stale domain for good. Worse with
+    `hubspot.preferred_domain()`'s own-domain veto, where one long-replaced
+    address carrying a skip domain would decline a real customer's sync
+    permanently, because AddressFeed identification fires once per buyer.
+
+    `_index()` already resolves an account ref to its newest revision, so both
+    fields below are the ones in force today.
+
+    **Known gap: a pointer into an address row that has not landed reads as no
+    domain.** The account feed lands ≈00:37 and addresses ≈05:56, so an account
+    revised to point at a new address is readable for hours before that address
+    is, and during that window a corporate domain already on file is not used.
+    This is long-standing `customer_domain()` behaviour rather than anything
+    new, and it is left alone deliberately: a history fallback has to rank
+    revisions, and ranking them is the thing this function has repeatedly got
+    wrong — reversing `account_address_ids()` reads tax before mailing, lets a
+    long-replaced skip domain veto a real buyer through
+    `hubspot.preferred_domain()`, and cannot tell "row absent" from "row
+    delivered with a blank domain". Doing it properly needs revisions walked
+    newest-first by a ranking key that `_index()` does not currently use.
+    """
     account = _index(ACCOUNT_FEED, "account_id", "aws_account_id").get(_clean(account_ref))
     if not account:
-        return ""
+        return []
 
     addresses = _index(ADDRESS_FEED, "address_id")
+    domains = []
     for field in ("mailing_address_id", "tax_address_id"):
         address = addresses.get(_clean(account.get(field)))
-        if address and _clean(address.get("email_domain")):
-            return _clean(address.get("email_domain"))
-    return ""
+        domain = _clean((address or {}).get("email_domain"))
+        if domain and domain not in domains:
+            domains.append(domain)
+    return domains
 
 
 def company_name(account_ref):

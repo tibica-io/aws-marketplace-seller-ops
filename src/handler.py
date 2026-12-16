@@ -718,7 +718,7 @@ def sync_company(event):
 
     return hubspot.record(
         account_id,
-        domain=lookups.customer_domain(account_id),
+        domain=hubspot.preferred_domain(lookups.customer_domains(account_id)),
         name=lookups.company_name(account_id),
         fields=fields,
         lists={
