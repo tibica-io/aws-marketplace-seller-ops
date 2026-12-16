@@ -834,15 +834,20 @@ means the feed is mid-delivery, not that the buyer has no domain. The fallback i
 and fires only when the current revision yields nothing at all, so it can never outrank a live
 address — the distinction that keeps it from being the stale-domain bug again.
 
-> [!NOTE]
-> **"Current revision" here means greatest `update_date`, not greatest `valid_from`.** That is
-> `_index()`'s definition and it is used by every lookup in the module, so a correction written
-> today against an older revision can supply a superseded domain. Fixing it for
-> `customer_domains()` alone would make this one helper disagree with `customer()` and
-> `company_name()` about which revision is in force, which is the drift the shared list exists
-> to prevent. It is a property of `_index()` and belongs to a change that moves every lookup
-> together, with measurement over the real feeds first — no observed account has been corrected
-> out of order.
+> [!WARNING]
+> **"Current revision" here means greatest `update_date`, not greatest `valid_from`, and the
+> two disagree on real accounts.** Measured over the whole account feed — 162 rows, 64 accounts,
+> 60 with more than one revision — the two rankings choose a **different address for 5 of those
+> 60**. Every revision carries a `valid_from`, and no account's revisions share an
+> `update_date`, so this is a genuine ordering difference and not a tie-break artefact.
+>
+> `_index()` ranks by `update_date` for every lookup in the module, so `customer()`,
+> `company_name()`, `customer_domain()` and this function all inherit it. Bi-temporally
+> `valid_from` is the better claim about what is in force; `update_date` only says when AWS
+> last wrote the row. Changing it for `customer_domains()` alone would make this one helper
+> disagree with `company_name()` about the same account, which is the drift the shared list
+> exists to prevent — so it has to move every lookup at once, and those 5 accounts are the
+> test cases. **Not done here, and not because it makes no difference.**
 
 At most three calls, and only on the way to a miss; one call in the common case. On a miss
 with no usable domain, the events path creates nothing; the AddressFeed path creates a
