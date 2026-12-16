@@ -774,3 +774,43 @@ def test_a_genuinely_new_entry_still_sets_the_order(api):
         "agmt-older",
         "agmt-newer",
     ]
+
+
+# `preferred_domain()` — choosing one domain out of every address a buyer carries.
+# Taking the first is how a usable domain got hidden behind a free-mail one, and
+# once `_create()` learned to make placeholders that mistake became permanent:
+# a placeholder's domain is deliberately never replaced.
+
+
+def test_a_usable_domain_wins_over_a_free_mail_one_listed_first():
+    assert hubspot.preferred_domain(["gmail.com", "acme.example"]) == "acme.example"
+
+
+def test_the_first_usable_domain_wins_when_several_are_usable():
+    assert hubspot.preferred_domain(["acme.example", "other.example"]) == "acme.example"
+
+
+def test_free_mail_is_still_returned_when_it_is_all_there_is():
+    """So `record()` still sees a domain and declines for the documented reason,
+    rather than being handed "" and declining for a vaguer one."""
+    assert hubspot.preferred_domain(["gmail.com", "aol.com"]) == "gmail.com"
+
+
+def test_one_of_our_own_domains_wins_outright(monkeypatch):
+    """`is_own()` is a stronger rejection than `usable_domain()` and must not be
+    escaped by a second address. An account of ours carrying an external tax
+    domain is still not a customer; creating it as one puts our own company on
+    our own customer list."""
+    monkeypatch.setattr(hubspot, "SKIP_DOMAINS", frozenset({"ours.example"}))
+    assert hubspot.preferred_domain(["acme.example", "ours.example"]) == "ours.example"
+    assert hubspot.preferred_domain(["ours.example", "acme.example"]) == "ours.example"
+
+
+def test_domains_are_normalised_and_deduplicated():
+    assert hubspot.preferred_domain(["  @ACME.example ", "acme.example"]) == "acme.example"
+
+
+def test_no_domains_at_all():
+    assert hubspot.preferred_domain([]) == ""
+    assert hubspot.preferred_domain(None) == ""
+    assert hubspot.preferred_domain(["", "   "]) == ""

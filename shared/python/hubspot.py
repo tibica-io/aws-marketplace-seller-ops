@@ -316,6 +316,38 @@ def usable_domain(domain):
     return domain
 
 
+def preferred_domain(domains):
+    """The one domain to identify a buyer by, from every address they carry.
+
+    A buyer has as many candidate domains as their account has addresses, and
+    taking the first one is how a usable domain gets hidden. A buyer who signed
+    up from free mail but whose tax address carries their real corporate domain
+    was identified by the free-mail domain, which `usable_domain()` rejects as
+    naming nobody — so they matched nothing in the CRM and, once `_create()`
+    learned to make placeholders, were created as one permanently: a
+    placeholder's domain is deliberately never replaced.
+
+    **One of our own domains anywhere wins outright**, ahead of any usable one.
+    `is_own()` is a stronger rejection than `usable_domain()` and must not be
+    escaped by a second address: an account of ours that happens to carry an
+    external tax domain is still not a customer, and creating it as one puts
+    our own company on our own customer list.
+    """
+    cleaned = []
+    for domain in domains or ():
+        domain = _clean(domain).lower().lstrip("@")
+        if domain and domain not in cleaned:
+            cleaned.append(domain)
+
+    for domain in cleaned:
+        if is_own(domain):
+            return domain
+    for domain in cleaned:
+        if usable_domain(domain):
+            return domain
+    return cleaned[0] if cleaned else ""
+
+
 def _api(method, path, payload=None):
     """One HubSpot REST call, returning the decoded body or None.
 

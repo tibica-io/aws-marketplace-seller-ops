@@ -109,6 +109,36 @@ def customer_domain(account_ref):
     return ""
 
 
+def customer_domains(account_ref):
+    """Every email domain any address of this customer carries, in priority order.
+
+    `customer_domain()` answers a different question and stops at the first
+    non-empty one, which is right for a Slack details line: the reader wants one
+    hint, and the mailing address is the better hint. It is wrong for the CRM.
+    A buyer who signed up from free mail but whose tax address carries their
+    real corporate domain would be identified by the free-mail domain, which
+    `hubspot.usable_domain()` then rejects as naming nobody — so a perfectly
+    good domain one field away is never seen, and the buyer is created as a
+    placeholder whose domain is never replaced.
+
+    Gathered across *every* revision of the account, the same reason
+    `account_address_ids()` exists: an account is not one row, and different
+    revisions point at different addresses.
+    """
+    account = _index(ACCOUNT_FEED, "account_id", "aws_account_id").get(_clean(account_ref))
+    if not account:
+        return []
+
+    addresses = _index(ADDRESS_FEED, "address_id")
+    domains = []
+    for address_id in account_address_ids(account):
+        address = addresses.get(address_id)
+        domain = _clean((address or {}).get("email_domain"))
+        if domain and domain not in domains:
+            domains.append(domain)
+    return domains
+
+
 def company_name(account_ref):
     """A genuine company name, or "" — never the account id `customer()` falls back to.
 

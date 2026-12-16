@@ -428,7 +428,7 @@ def post_identifications(new_rows, message):
                 fields[hubspot.SOURCE_REF] = (account.get("account_id") or "").strip()
                 crm = hubspot.record(
                     aws_id,
-                    domain=lookups.customer_domain(aws_id),
+                    domain=hubspot.preferred_domain(lookups.customer_domains(aws_id)),
                     name=lookups.company_name(aws_id),
                     fields=fields,
                     lists=lists,
@@ -439,6 +439,20 @@ def post_identifications(new_rows, message):
 
             thread_ts = event_cards.thread_for(event_cards.ACCOUNT, aws_id)
             if not thread_ts:
+                # An identification with no card to answer stays silent — an
+                # address on its own is the noise this feed was silenced for.
+                # A *failed* CRM write is not that, and must not inherit the
+                # silence: `hubspot.notable()` promises every failure reaches
+                # the channel precisely because they are all swallowed, and the
+                # buyers with no card are the first-time ones this sync exists
+                # for. Dropping it here is how a bad token or a property missing
+                # from the portal would stay invisible indefinitely.
+                if hubspot.notable(crm) and crm.get("action") == hubspot.FAILED:
+                    post(
+                        f"HubSpot sync failed for {aws_id}",
+                        [formatting.section(hubspot.summary_line(crm))],
+                    )
+                    posted += 1
                 print(f"{feeds.ADDRESS_FEED}: no card to thread under for {aws_id}, staying silent")
                 continue
 

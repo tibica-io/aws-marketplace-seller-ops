@@ -800,6 +800,19 @@ claim on the list:
 3. `domain` **EQ** — only if the domain names an organisation. Skipped entirely for free mail
    and our own domains, so it is never reached for 34 of the 60 accounts.
 
+**Which domain, though — a buyer has as many as their account has addresses.**
+`lookups.customer_domain()` stops at the first non-empty one, mailing before tax, which is
+right for a Slack details line and wrong here: a buyer who signed up from free mail but whose
+*tax* address carries their real corporate domain was identified by the free-mail one, which
+`usable_domain()` then rejects as naming nobody. They matched nothing, and once `_create()`
+learned to make placeholders that mistake became permanent — a placeholder's domain is
+deliberately never replaced. `lookups.customer_domains()` lists every candidate across every
+revision and `hubspot.preferred_domain()` picks: **one of our own domains anywhere wins
+outright**, then the first usable one, then the first at all. The own-domain priority is not
+decoration — `is_own()` is a stronger rejection than `usable_domain()` and must not be escaped
+by a second address, or an account of ours carrying an external tax domain is created as a
+customer and our own company lands on our own customer list.
+
 At most three calls, and only on the way to a miss; one call in the common case. On a miss
 with no usable domain, the events path creates nothing; the AddressFeed path creates a
 placeholder.
@@ -899,7 +912,12 @@ they are kept empty on purpose rather than by oversight:
 - **On the AddressFeed path it runs *before* the thread-pointer check**, deliberately. An
   identification with no card to answer stays silent, but the CRM record is worth having
   either way: that address landing is the only moment a first-time buyer becomes nameable at
-  all.
+  all. **The silence is for the identification and never for a failure.** `notable()` promises
+  every failure reaches the channel precisely because they are all swallowed, and the `continue`
+  on a missing card used to drop that line with it — so a bad token or a property missing from
+  the portal was invisible for exactly the first-time buyers this sync exists for. A `FAILED`
+  result now posts on its own, top-level, with no card to thread under. A `DECLINED` one still
+  says nothing: declining a free-mail buyer is the common and correct outcome.
 - **A first-time buyer's entire event burst is lost, so ① backfills the history.** There is
   no company to write to when the ② subscription, licence and offer events fire — the buyer
   has no usable domain until their address lands ~17 h later, and one business action
@@ -1580,7 +1598,7 @@ owns retained resources.
 
 ## Testing
 
-`pytest` — 607 tests, offline, about ten seconds. `pip install -r requirements-dev.txt` first; the
+`pytest` — 619 tests, offline, about ten seconds. `pip install -r requirements-dev.txt` first; the
 system `python3` is 3.9 without boto3, so use a venv on 3.13 to match the runtime.
 
 ### Verifying a live deployment

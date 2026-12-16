@@ -175,3 +175,67 @@ class TestDegradation:
         assert lookups.customer("000000000002") == "000000000002"
         lookups.reset()
         assert lookups.customer("000000000002") == "Renamed Ltd"
+
+
+class TestCustomerDomains:
+    """Every domain a buyer's addresses carry, not just the first.
+
+    `customer_domain()` stops at the first non-empty one, which is right for a
+    Slack details line and wrong for the CRM: a free-mail mailing address hides
+    a usable tax-address domain one field away, and the buyer is then created as
+    a placeholder whose domain is deliberately never replaced.
+    """
+
+    @staticmethod
+    def _buyer_with_two_addresses(fake_feeds, mailing_domain, tax_domain):
+        fake_feeds["AddressFeed_V1"] = fake_feeds["AddressFeed_V1"] + [
+            {
+                "address_id": "addr-mixed-mail=", "company_name": "",
+                "email_domain": mailing_domain, "country_code": "US",
+                "state_or_region": "CA", "city": "Springfield", "postal_code": "90000",
+                "address_line_1": "1 Example Street",
+                "valid_from": "2026-05-01T10:00:00Z", "insert_date": "2026-05-01T20:00:00Z",
+                "update_date": "2026-05-01T20:00:00Z", "delete_date": "",
+            },
+            {
+                "address_id": "addr-mixed-tax=", "company_name": "",
+                "email_domain": tax_domain, "country_code": "US",
+                "state_or_region": "CA", "city": "Springfield", "postal_code": "90000",
+                "address_line_1": "1 Example Street",
+                "valid_from": "2026-05-01T10:00:00Z", "insert_date": "2026-05-01T20:00:00Z",
+                "update_date": "2026-05-01T20:00:00Z", "delete_date": "",
+            },
+        ]
+        fake_feeds["AccountFeed_V1"] = fake_feeds["AccountFeed_V1"] + [
+            {
+                "account_id": "hash00000000000000000000000000000000mix1",
+                "aws_account_id": "000000000031",
+                "mailing_address_id": "addr-mixed-mail=",
+                "tax_address_id": "addr-mixed-tax=",
+                "tax_legal_name": "", "tax_registration_number": "",
+                "catalog": "AWSMarketplace", "encrypted_account_id": "",
+                "recipient_account_id": "", "owner_account_id": "",
+                "valid_from": "2026-05-01T10:00:00Z", "insert_date": "2026-05-01T15:00:00Z",
+                "update_date": "2026-05-01T15:00:00Z", "delete_date": "",
+            },
+        ]
+        import lookups as _lookups
+
+        _lookups.reset()
+
+    def test_lists_both_addresses_in_order(self, fake_feeds):
+        self._buyer_with_two_addresses(fake_feeds, "gmail.com", "acme.example")
+        assert lookups.customer_domains("000000000031") == ["gmail.com", "acme.example"]
+
+    def test_customer_domain_still_returns_only_the_first(self, fake_feeds):
+        """The Slack details line is unchanged — this is an addition, not a swap."""
+        self._buyer_with_two_addresses(fake_feeds, "gmail.com", "acme.example")
+        assert lookups.customer_domain("000000000031") == "gmail.com"
+
+    def test_gathers_across_every_revision(self, fake_feeds):
+        """Account 1 has two revisions pointing at different addresses."""
+        assert lookups.customer_domains("000000000001") == ["northwind.example"]
+
+    def test_empty_for_an_unknown_account(self, fake_feeds):
+        assert lookups.customer_domains("999999999999") == []
+        assert lookups.customer_domains("") == []
