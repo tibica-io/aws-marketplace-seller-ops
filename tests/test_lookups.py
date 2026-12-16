@@ -224,45 +224,68 @@ class TestCustomerDomains:
         _lookups.reset()
 
 
-    @staticmethod
-    def _with_revisions(fake_feeds, old_domain, current_domain):
-        """One account, two revisions pointing at different addresses.
+    ADDR = {
+        "country_code": "US", "state_or_region": "CA", "city": "Springfield",
+        "postal_code": "90000", "address_line_1": "1 Example Street",
+        "company_name": "", "delete_date": "",
+    }
 
-        The superseded row is listed first, as the feed's partition order
-        delivers it, so a helper that walks history returns it first.
-        """
-        fake_feeds["AddressFeed_V1"] = fake_feeds["AddressFeed_V1"] + [
-            {
-                "address_id": "addr-former-xxx=", "company_name": "",
-                "email_domain": old_domain, "country_code": "US",
-                "state_or_region": "CA", "city": "Springfield", "postal_code": "90000",
-                "address_line_1": "1 Example Street",
-                "valid_from": "2026-02-01T10:00:00Z", "insert_date": "2026-02-01T20:00:00Z",
-                "update_date": "2026-02-01T20:00:00Z", "delete_date": "",
-            },
-            {
-                "address_id": "addr-current-yyy=", "company_name": "",
-                "email_domain": current_domain, "country_code": "US",
-                "state_or_region": "CA", "city": "Springfield", "postal_code": "90000",
-                "address_line_1": "2 Example Street",
-                "valid_from": "2026-09-01T10:00:00Z", "insert_date": "2026-09-01T20:00:00Z",
-                "update_date": "2026-09-01T20:00:00Z", "delete_date": "",
-            },
-        ]
-        base = {
+    @classmethod
+    def _address(cls, address_id, domain, when):
+        return {**cls.ADDR, "address_id": address_id, "email_domain": domain,
+                "valid_from": when, "insert_date": when, "update_date": when}
+
+    @staticmethod
+    def _account(mailing, tax, when):
+        return {
             "account_id": "hash00000000000000000000000000000000rev1",
             "aws_account_id": "000000000032",
-            "tax_address_id": "", "tax_legal_name": "", "tax_registration_number": "",
+            "mailing_address_id": mailing, "tax_address_id": tax,
+            "tax_legal_name": "", "tax_registration_number": "",
             "catalog": "AWSMarketplace", "encrypted_account_id": "",
             "recipient_account_id": "", "owner_account_id": "", "delete_date": "",
+            "valid_from": when, "insert_date": when, "update_date": when,
         }
-        fake_feeds["AccountFeed_V1"] = fake_feeds["AccountFeed_V1"] + [
-            {**base, "mailing_address_id": "addr-former-xxx=",
-             "valid_from": "2026-02-01T10:00:00Z", "insert_date": "2026-02-01T15:00:00Z",
-             "update_date": "2026-02-01T15:00:00Z"},
-            {**base, "mailing_address_id": "addr-current-yyy=",
-             "valid_from": "2026-09-01T10:00:00Z", "insert_date": "2026-09-01T15:00:00Z",
-             "update_date": "2026-09-01T15:00:00Z"},
+
+    @classmethod
+    def _with_revisions(cls, fake_feeds, old_domain, current_domain,
+                        old_tax_domain="", ancient_domain=""):
+        """One account with several revisions, oldest first as the feed delivers.
+
+        `current_domain=""` means the current address row exists and carries a
+        blank `email_domain` — delivered, not missing. Dropping the row with
+        `_drop_address()` is the other case, and the two must not behave alike.
+        """
+        addresses = []
+        accounts = []
+        if ancient_domain:
+            addresses.append(cls._address("addr-ancient-www=", ancient_domain,
+                                          "2025-01-01T00:00:00Z"))
+            accounts.append(cls._account("addr-ancient-www=", "", "2025-01-01T00:00:00Z"))
+        addresses.append(cls._address("addr-former-xxx=", old_domain,
+                                      "2026-02-01T00:00:00Z"))
+        if old_tax_domain:
+            addresses.append(cls._address("addr-former-tax=", old_tax_domain,
+                                          "2026-02-01T00:00:00Z"))
+        accounts.append(cls._account("addr-former-xxx=",
+                                     "addr-former-tax=" if old_tax_domain else "",
+                                     "2026-02-01T00:00:00Z"))
+        addresses.append(cls._address("addr-current-yyy=", current_domain,
+                                      "2026-09-01T00:00:00Z"))
+        accounts.append(cls._account("addr-current-yyy=", "", "2026-09-01T00:00:00Z"))
+
+        fake_feeds["AddressFeed_V1"] = fake_feeds["AddressFeed_V1"] + addresses
+        fake_feeds["AccountFeed_V1"] = fake_feeds["AccountFeed_V1"] + accounts
+        import lookups as _lookups
+
+        _lookups.reset()
+
+    @staticmethod
+    def _drop_address(fake_feeds, address_id):
+        """The row has not been delivered yet — distinct from a blank domain."""
+        fake_feeds["AddressFeed_V1"] = [
+            row for row in fake_feeds["AddressFeed_V1"]
+            if row["address_id"] != address_id
         ]
         import lookups as _lookups
 
@@ -301,26 +324,56 @@ class TestCustomerDomains:
                              current_domain="acme.example")
         assert lookups.customer_domains("000000000032") == ["acme.example"]
 
-    def test_an_undelivered_current_address_reads_as_no_domain(self, fake_feeds):
-        """A known gap, pinned so a change to it is deliberate.
+    def test_an_undelivered_current_address_falls_back(self, fake_feeds):
+        """A pointer into a row that has not arrived is not evidence of no domain.
 
         Accounts land ~00:37 and addresses ~05:56, so an account revised to point
-        at a new address is readable for hours before that address is, and a
-        domain already on file goes unused in that window. Long-standing
-        `customer_domain()` behaviour, not new here. A history fallback has to
-        rank revisions, and that ranking is what this function has repeatedly got
-        wrong, so closing it properly is its own change.
+        at a new address is readable for hours before that address is. Dropping a
+        domain already on file lets the one-shot identification create a
+        permanent placeholder for a buyer we could have named.
         """
         self._with_revisions(fake_feeds, old_domain="acme.example",
                              current_domain="pending.example")
-        fake_feeds["AddressFeed_V1"] = [
-            row for row in fake_feeds["AddressFeed_V1"]
-            if row["address_id"] != "addr-current-yyy="
-        ]
-        import lookups as _lookups
+        self._drop_address(fake_feeds, "addr-current-yyy=")
+        assert lookups.customer_domains("000000000032") == ["acme.example"]
 
-        _lookups.reset()
+    def test_a_delivered_but_blank_domain_does_not_fall_back(self, fake_feeds):
+        """Triggers on an absent row, never on an absent domain.
+
+        Blank fields are ordinary in this feed — 43 of 102 address rows carry no
+        `company_name` — so a delivered address with no `email_domain` is settled
+        information. Reviving a superseded domain there is a regression, not a
+        recovery, and conflating the two is how the first attempt at this went
+        wrong.
+        """
+        self._with_revisions(fake_feeds, old_domain="acme.example",
+                             current_domain="")
         assert lookups.customer_domains("000000000032") == []
+
+    def test_the_fallback_never_outranks_a_landed_current_address(self, fake_feeds):
+        self._with_revisions(fake_feeds, old_domain="former.example",
+                             current_domain="acme.example")
+        assert lookups.customer_domains("000000000032") == ["acme.example"]
+
+    def test_the_fallback_reads_mailing_before_tax(self, fake_feeds):
+        """Reversing `account_address_ids()` read tax first, against the contract
+        this function states two lines above it."""
+        self._with_revisions(fake_feeds, old_domain="mailing.example",
+                             current_domain="pending.example",
+                             old_tax_domain="tax.example")
+        self._drop_address(fake_feeds, "addr-current-yyy=")
+        assert lookups.customer_domains("000000000032") == ["mailing.example",
+                                                            "tax.example"]
+
+    def test_the_fallback_stops_at_the_newest_revision_that_resolves(self, fake_feeds):
+        """One revision's addresses are a coherent answer; a pile of them from
+        different years is not. Pooling hands the own-domain veto to any
+        long-replaced address, which declines a real buyer permanently."""
+        self._with_revisions(fake_feeds, old_domain="recent.example",
+                             current_domain="pending.example",
+                             ancient_domain="ancient.example")
+        self._drop_address(fake_feeds, "addr-current-yyy=")
+        assert lookups.customer_domains("000000000032") == ["recent.example"]
 
     def test_gathers_both_fields_of_the_current_revision(self, fake_feeds):
         """Account 1's newer revision points at `addr-second-ccc=`."""

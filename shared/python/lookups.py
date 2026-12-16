@@ -74,6 +74,42 @@ def _clean(value):
     return (value or "").strip()
 
 
+def _account_revisions(account):
+    """Every row of this account, newest first, ranked as `_index()` ranks.
+
+    Deliberately the same key `_index()` uses — `update_date`, else
+    `insert_date` — rather than `valid_from`. A helper that ranked revisions
+    differently would disagree with `company_name()` about which revision is in
+    force for the same account, and that drift is worse than the key being
+    imperfect. Measured over the real account feed, the two keys pick a
+    different address for 5 of 60 multi-revision accounts but move only 1 of 64
+    resolved labels and no domain at all, so the imperfection is small and the
+    drift would not be.
+
+    Ties break toward the later row, matching `_index()`'s `>=`: a re-emitted
+    row carries its original stamps, so position is the only thing separating
+    two revisions AWS wrote in the same second.
+    """
+    identity = {_clean(account.get("account_id")), _clean(account.get("aws_account_id"))}
+    identity.discard("")
+    if not identity:
+        return []
+
+    numbered = [
+        (index, row)
+        for index, row in enumerate(_rows(ACCOUNT_FEED))
+        if identity & {_clean(row.get("account_id")), _clean(row.get("aws_account_id"))}
+    ]
+    numbered.sort(
+        key=lambda pair: (
+            _clean(pair[1].get("update_date")) or _clean(pair[1].get("insert_date")),
+            pair[0],
+        ),
+        reverse=True,
+    )
+    return [row for _, row in numbered]
+
+
 def customer(account_ref):
     """Display label for a hashed account_id or a plain AWS account id, else ""."""
     account = _index(ACCOUNT_FEED, "account_id", "aws_account_id").get(_clean(account_ref))
@@ -129,31 +165,67 @@ def customer_domains(account_ref):
     `_index()` already resolves an account ref to its newest revision, so both
     fields below are the ones in force today.
 
-    **Known gap: a pointer into an address row that has not landed reads as no
-    domain.** The account feed lands ≈00:37 and addresses ≈05:56, so an account
-    revised to point at a new address is readable for hours before that address
-    is, and during that window a corporate domain already on file is not used.
-    This is long-standing `customer_domain()` behaviour rather than anything
-    new, and it is left alone deliberately: a history fallback has to rank
-    revisions, and ranking them is the thing this function has repeatedly got
-    wrong — reversing `account_address_ids()` reads tax before mailing, lets a
-    long-replaced skip domain veto a real buyer through
-    `hubspot.preferred_domain()`, and cannot tell "row absent" from "row
-    delivered with a blank domain". Doing it properly needs revisions walked
-    newest-first by a ranking key that `_index()` does not currently use.
+    **A pointer into an address row that has not landed falls back to the newest
+    revision whose addresses have.** The account feed lands ≈00:37 and addresses
+    ≈05:56, so an account revised to point at a new address is readable for
+    hours before that address is, and in that window a corporate domain already
+    on file would otherwise go unused — which on the AddressFeed path can mean a
+    placeholder for a buyer we could have named.
+
+    Three things that fallback has to get right, each one learned by shipping it
+    wrong:
+
+    - **It triggers on an absent row, never on an absent domain.** "The current
+      revision yielded no domain" and "the row has not landed" are different
+      questions. A delivered address with a blank `email_domain` is settled
+      information — blank fields are ordinary in this feed, 43 of 102 address
+      rows carry no `company_name` — so reviving a superseded domain there is a
+      regression, not a recovery.
+    - **It walks whole revisions, newest first, mailing before tax.** Reversing
+      `account_address_ids()` looks like that and is not: it reads tax before
+      mailing, and its dedup-by-first-seen sinks an address that is still
+      current but was first seen long ago. Ranking is by the same key `_index()`
+      uses, so this helper cannot disagree with `company_name()` about which
+      revision is newest.
+    - **It stops at the first revision that resolves**, rather than pooling every
+      historical domain. Pooling hands `hubspot.preferred_domain()`'s own-domain
+      veto to any long-replaced address, which declines a real buyer for good on
+      a sync that runs once. One revision's addresses are a coherent answer; a
+      pile of them from different years is not. A skip domain on that newest
+      resolving revision still wins, and should: it is the most recent thing we
+      actually know about this account.
     """
     account = _index(ACCOUNT_FEED, "account_id", "aws_account_id").get(_clean(account_ref))
     if not account:
         return []
 
     addresses = _index(ADDRESS_FEED, "address_id")
-    domains = []
-    for field in ("mailing_address_id", "tax_address_id"):
-        address = addresses.get(_clean(account.get(field)))
-        domain = _clean((address or {}).get("email_domain"))
-        if domain and domain not in domains:
-            domains.append(domain)
-    return domains
+
+    def domains_of(row):
+        found = []
+        for field in ("mailing_address_id", "tax_address_id"):
+            address = addresses.get(_clean(row.get(field)))
+            domain = _clean((address or {}).get("email_domain"))
+            if domain and domain not in found:
+                found.append(domain)
+        return found
+
+    current = domains_of(account)
+    if current:
+        return current
+
+    undelivered = any(
+        _clean(account.get(field)) and _clean(account.get(field)) not in addresses
+        for field in ("mailing_address_id", "tax_address_id")
+    )
+    if not undelivered:
+        return []
+
+    for row in _account_revisions(account):
+        found = domains_of(row)
+        if found:
+            return found
+    return []
 
 
 def company_name(account_ref):

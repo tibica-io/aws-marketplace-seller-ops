@@ -827,25 +827,25 @@ never retried. `_index()` already resolves an account ref to its newest revision
 `customer_domain()` is now the first of this list, so the Slack hint and the CRM's choice
 cannot drift apart.
 
-**Known gap: a pointer into an address row that has not landed reads as no domain.** Accounts
-land ≈00:37 and addresses ≈05:56, so an account revised to point at a new address is readable
-for hours before that address is, and in that window a corporate domain already on file goes
-unused — which on the AddressFeed path can mean a placeholder for a buyer we could have named.
-This is long-standing `customer_domain()` behaviour, not something the CRM work introduced, and
-it is pinned by `test_an_undelivered_current_address_reads_as_no_domain` so changing it is
-deliberate.
+**A pointer into an address row that has not landed falls back to the newest revision whose
+addresses have.** Accounts land ≈00:37 and addresses ≈05:56, so an account revised to point at a
+new address is readable for hours before that address is, and in that window a corporate domain
+already on file would otherwise go unused — which on the AddressFeed path can mean a placeholder
+for a buyer we could have named.
 
-**It was closed with a history fallback for one commit, and that is worth knowing about before
-trying again.** Falling back to earlier revisions means *ranking* revisions, which is the thing
-this function has got wrong three times. Reversing `account_address_ids()` looks newest-first
-and is not: it reads tax before mailing, and its dedup-by-first-seen sinks an address that is
-still current but was first seen long ago. It also re-opens the veto — with no current address
-resolving, a long-replaced skip domain decides the account through
-`hubspot.preferred_domain()`. And "no domain from the current revision" is not the same
-question as "the row has not landed": a delivered address with a blank `email_domain` is
-settled information, so reviving history there is simply wrong. A real fix walks revisions
-newest-first by the same ranking key `_index()` already uses, per revision, mailing before
-tax, and only when a pointer names a row that is genuinely absent.
+**The first attempt at this shipped three defects in five lines, and each one is a rule now.**
+
+| Rule | What the broken version did |
+| :--- | :--- |
+| Trigger on an **absent row**, never an absent domain | Fired whenever the current revision yielded nothing, so a delivered address with a blank `email_domain` — ordinary in this feed, 43 of 102 rows carry no `company_name` — revived a superseded domain |
+| Walk **whole revisions, newest first, mailing before tax** | Reversed `account_address_ids()`, which reads tax before mailing and whose dedup-by-first-seen sinks an address that is still current but was first seen long ago |
+| Stop at the **first revision that resolves** | Pooled every historical domain, handing `hubspot.preferred_domain()`'s own-domain veto to any long-replaced address — which declines a real buyer for good, on a sync that runs once |
+
+`_account_revisions()` ranks by the same key `_index()` uses rather than by `valid_from`, so
+this helper cannot disagree with `company_name()` about which revision is in force; see the note
+below for why that key is imperfect and still the right one. A skip domain on the newest
+resolving revision does still win, and should — it is the most recent thing we actually know
+about the account.
 
 > [!NOTE]
 > **"Current revision" here means greatest `update_date`, not greatest `valid_from`.** They do
@@ -1653,7 +1653,7 @@ owns retained resources.
 
 ## Testing
 
-`pytest` — 622 tests, offline, about ten seconds. `pip install -r requirements-dev.txt` first; the
+`pytest` — 626 tests, offline, about ten seconds. `pip install -r requirements-dev.txt` first; the
 system `python3` is 3.9 without boto3, so use a venv on 3.13 to match the runtime.
 
 ### Verifying a live deployment
