@@ -844,22 +844,29 @@ resolving, a long-replaced skip domain decides the account through
 `hubspot.preferred_domain()`. And "no domain from the current revision" is not the same
 question as "the row has not landed": a delivered address with a blank `email_domain` is
 settled information, so reviving history there is simply wrong. A real fix walks revisions
-newest-first by a ranking key, which is the `valid_from` question below.
+newest-first by the same ranking key `_index()` already uses, per revision, mailing before
+tax, and only when a pointer names a row that is genuinely absent.
 
-> [!WARNING]
-> **"Current revision" here means greatest `update_date`, not greatest `valid_from`, and the
-> two disagree on real accounts.** Measured over the whole account feed — 162 rows, 64 accounts,
-> 60 with more than one revision — the two rankings choose a **different address for 5 of those
-> 60**. Every revision carries a `valid_from`, and no account's revisions share an
-> `update_date`, so this is a genuine ordering difference and not a tie-break artefact.
+> [!NOTE]
+> **"Current revision" here means greatest `update_date`, not greatest `valid_from`.** They do
+> disagree, and the gap between the two ways of counting that is the point. Measured over the
+> whole account feed — 162 rows, 64 accounts, 60 with more than one revision — the two rankings
+> pick a **different address for 5 of those 60**, and every revision carries a `valid_from`
+> while no account's revisions share an `update_date`, so it is a real ordering difference and
+> not a tie-break artefact.
 >
-> `_index()` ranks by `update_date` for every lookup in the module, so `customer()`,
-> `company_name()`, `customer_domain()` and this function all inherit it. Bi-temporally
-> `valid_from` is the better claim about what is in force; `update_date` only says when AWS
-> last wrote the row. Changing it for `customer_domains()` alone would make this one helper
-> disagree with `company_name()` about the same account, which is the drift the shared list
-> exists to prevent — so it has to move every lookup at once, and those 5 accounts are the
-> test cases. **Not done here, and not because it makes no difference.**
+> **It changes almost nothing that anyone reads, though.** Re-resolving every account under a
+> `valid_from` ranking moves **1 of 64** `customer()` labels, moves **no domain at all**, and
+> neither gains nor loses a single `company_name`. Different revisions of one account mostly
+> point at addresses carrying the same domain, so the address-level count overstates the
+> user-visible effect by five to one. Quote the second pair of numbers, not the first.
+>
+> Bi-temporally `valid_from` is the better claim about what is in force — `update_date` only
+> says when AWS last wrote the row — and `_index()` ranks every lookup in the module by
+> `update_date`, so changing it means moving `customer()`, `company_name()`, `product_title()`
+> and `offer_name()` together. For one label and no domains, that is not worth the blast
+> radius today. Re-measure before concluding otherwise: the argument is the numbers, not the
+> principle.
 
 At most three calls, and only on the way to a miss; one call in the common case. On a miss
 with no usable domain, the events path creates nothing; the AddressFeed path creates a
