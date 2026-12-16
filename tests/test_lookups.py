@@ -223,6 +223,51 @@ class TestCustomerDomains:
 
         _lookups.reset()
 
+
+    @staticmethod
+    def _with_revisions(fake_feeds, old_domain, current_domain):
+        """One account, two revisions pointing at different addresses.
+
+        The superseded row is listed first, as the feed's partition order
+        delivers it, so a helper that walks history returns it first.
+        """
+        fake_feeds["AddressFeed_V1"] = fake_feeds["AddressFeed_V1"] + [
+            {
+                "address_id": "addr-former-xxx=", "company_name": "",
+                "email_domain": old_domain, "country_code": "US",
+                "state_or_region": "CA", "city": "Springfield", "postal_code": "90000",
+                "address_line_1": "1 Example Street",
+                "valid_from": "2026-02-01T10:00:00Z", "insert_date": "2026-02-01T20:00:00Z",
+                "update_date": "2026-02-01T20:00:00Z", "delete_date": "",
+            },
+            {
+                "address_id": "addr-current-yyy=", "company_name": "",
+                "email_domain": current_domain, "country_code": "US",
+                "state_or_region": "CA", "city": "Springfield", "postal_code": "90000",
+                "address_line_1": "2 Example Street",
+                "valid_from": "2026-09-01T10:00:00Z", "insert_date": "2026-09-01T20:00:00Z",
+                "update_date": "2026-09-01T20:00:00Z", "delete_date": "",
+            },
+        ]
+        base = {
+            "account_id": "hash00000000000000000000000000000000rev1",
+            "aws_account_id": "000000000032",
+            "tax_address_id": "", "tax_legal_name": "", "tax_registration_number": "",
+            "catalog": "AWSMarketplace", "encrypted_account_id": "",
+            "recipient_account_id": "", "owner_account_id": "", "delete_date": "",
+        }
+        fake_feeds["AccountFeed_V1"] = fake_feeds["AccountFeed_V1"] + [
+            {**base, "mailing_address_id": "addr-former-xxx=",
+             "valid_from": "2026-02-01T10:00:00Z", "insert_date": "2026-02-01T15:00:00Z",
+             "update_date": "2026-02-01T15:00:00Z"},
+            {**base, "mailing_address_id": "addr-current-yyy=",
+             "valid_from": "2026-09-01T10:00:00Z", "insert_date": "2026-09-01T15:00:00Z",
+             "update_date": "2026-09-01T15:00:00Z"},
+        ]
+        import lookups as _lookups
+
+        _lookups.reset()
+
     def test_lists_both_addresses_in_order(self, fake_feeds):
         self._buyer_with_two_addresses(fake_feeds, "gmail.com", "acme.example")
         assert lookups.customer_domains("000000000031") == ["gmail.com", "acme.example"]
@@ -232,8 +277,32 @@ class TestCustomerDomains:
         self._buyer_with_two_addresses(fake_feeds, "gmail.com", "acme.example")
         assert lookups.customer_domain("000000000031") == "gmail.com"
 
-    def test_gathers_across_every_revision(self, fake_feeds):
-        """Account 1 has two revisions pointing at different addresses."""
+    def test_reads_the_current_revision_only(self, fake_feeds):
+        """A superseded address must not outrank the one in force.
+
+        `account_address_ids()` gathers every address *any* revision pointed at,
+        which is right for deciding which rows belong to an account and wrong
+        here: it walks the feed oldest partition first, so a long-replaced
+        corporate domain would be chosen over today's, the CRM would match the
+        wrong company, and a company created from it would keep the stale
+        domain, since `domain` is never rewritten.
+        """
+        self._with_revisions(fake_feeds, old_domain="former.example",
+                             current_domain="acme.example")
+        assert lookups.customer_domains("000000000032") == ["acme.example"]
+
+    def test_a_skip_domain_on_a_superseded_address_does_not_veto(self, fake_feeds):
+        """`hubspot.preferred_domain()` lets one of our own domains win outright,
+        so a historical address carrying one would decline a real customer's sync
+        for good — AddressFeed identification fires once per buyer and is never
+        retried. Scoping to the current revision is what keeps that veto honest.
+        """
+        self._with_revisions(fake_feeds, old_domain="ours.example",
+                             current_domain="acme.example")
+        assert lookups.customer_domains("000000000032") == ["acme.example"]
+
+    def test_gathers_both_fields_of_the_current_revision(self, fake_feeds):
+        """Account 1's newer revision points at `addr-second-ccc=`."""
         assert lookups.customer_domains("000000000001") == ["northwind.example"]
 
     def test_empty_for_an_unknown_account(self, fake_feeds):

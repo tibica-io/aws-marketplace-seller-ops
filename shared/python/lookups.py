@@ -96,34 +96,38 @@ def customer(account_ref):
 
 
 def customer_domain(account_ref):
-    """Email domain on a customer's address, as a hint next to an unnamed account."""
-    account = _index(ACCOUNT_FEED, "account_id", "aws_account_id").get(_clean(account_ref))
-    if not account:
-        return ""
+    """Email domain on a customer's address, as a hint next to an unnamed account.
 
-    addresses = _index(ADDRESS_FEED, "address_id")
-    for field in ("mailing_address_id", "tax_address_id"):
-        address = addresses.get(_clean(account.get(field)))
-        if address and _clean(address.get("email_domain")):
-            return _clean(address.get("email_domain"))
-    return ""
+    The first of `customer_domains()`, so the Slack hint and the CRM's choice can
+    never disagree about what this account's addresses say.
+    """
+    domains = customer_domains(account_ref)
+    return domains[0] if domains else ""
 
 
 def customer_domains(account_ref):
-    """Every email domain any address of this customer carries, in priority order.
+    """Both email domains the customer's *current* addresses carry, mailing first.
 
-    `customer_domain()` answers a different question and stops at the first
-    non-empty one, which is right for a Slack details line: the reader wants one
-    hint, and the mailing address is the better hint. It is wrong for the CRM.
-    A buyer who signed up from free mail but whose tax address carries their
-    real corporate domain would be identified by the free-mail domain, which
-    `hubspot.usable_domain()` then rejects as naming nobody — so a perfectly
-    good domain one field away is never seen, and the buyer is created as a
-    placeholder whose domain is never replaced.
+    `customer_domain()` returns only the first, which is right for a Slack hint
+    and wrong for the CRM: a buyer who signed up from free mail but whose tax
+    address carries their real corporate domain is identified by the free-mail
+    one, which `hubspot.usable_domain()` rejects as naming nobody — so a good
+    domain one field away is never seen and the buyer becomes a placeholder
+    whose domain is never replaced.
 
-    Gathered across *every* revision of the account, the same reason
-    `account_address_ids()` exists: an account is not one row, and different
-    revisions point at different addresses.
+    **The current revision only, deliberately — not `account_address_ids()`.**
+    That helper gathers every address *any* revision has pointed at, which is
+    right for deciding which rows belong to an account and wrong for deciding
+    what to call them now. It walks the feed in partition order, oldest first,
+    so a superseded corporate domain would outrank the current mailing and tax
+    addresses: the CRM would match the wrong company, and a company created
+    from it would keep that stale domain for good. Worse with
+    `hubspot.preferred_domain()`'s own-domain veto, where one long-replaced
+    address carrying a skip domain would decline a real customer's sync
+    permanently, because AddressFeed identification fires once per buyer.
+
+    `_index()` already resolves an account ref to its newest revision, so both
+    fields below are the ones in force today.
     """
     account = _index(ACCOUNT_FEED, "account_id", "aws_account_id").get(_clean(account_ref))
     if not account:
@@ -131,8 +135,8 @@ def customer_domains(account_ref):
 
     addresses = _index(ADDRESS_FEED, "address_id")
     domains = []
-    for address_id in account_address_ids(account):
-        address = addresses.get(address_id)
+    for field in ("mailing_address_id", "tax_address_id"):
+        address = addresses.get(_clean(account.get(field)))
         domain = _clean((address or {}).get("email_domain"))
         if domain and domain not in domains:
             domains.append(domain)

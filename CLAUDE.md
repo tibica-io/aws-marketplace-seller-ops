@@ -806,12 +806,26 @@ right for a Slack details line and wrong here: a buyer who signed up from free m
 *tax* address carries their real corporate domain was identified by the free-mail one, which
 `usable_domain()` then rejects as naming nobody. They matched nothing, and once `_create()`
 learned to make placeholders that mistake became permanent — a placeholder's domain is
-deliberately never replaced. `lookups.customer_domains()` lists every candidate across every
-revision and `hubspot.preferred_domain()` picks: **one of our own domains anywhere wins
+deliberately never replaced. `lookups.customer_domains()` returns both domains the account's
+addresses carry and `hubspot.preferred_domain()` picks: **one of our own domains wins
 outright**, then the first usable one, then the first at all. The own-domain priority is not
 decoration — `is_own()` is a stronger rejection than `usable_domain()` and must not be escaped
 by a second address, or an account of ours carrying an external tax domain is created as a
 customer and our own company lands on our own customer list.
+
+**`customer_domains()` reads the current revision only, and must not be rewritten to use
+`account_address_ids()`.** The two look interchangeable and are not. `account_address_ids()`
+gathers every address *any* revision has pointed at, which is what deciding row ownership
+needs; it walks the feed in partition order, **oldest first**, which is the worst available
+order for deciding what to call a buyer today. Built that way, a superseded corporate domain
+outranks the current mailing and tax addresses, so the CRM matches the wrong company and a
+company created from it keeps the stale domain for good. The own-domain veto makes that worse
+rather than safer: one long-replaced address carrying a skip domain would decline a real
+customer's sync permanently, since AddressFeed identification fires once per buyer and is
+never retried. `_index()` already resolves an account ref to its newest revision, so reading
+`mailing_address_id` and `tax_address_id` off that row is both simpler and correct.
+`customer_domain()` is now the first of this list, so the Slack hint and the CRM's choice
+cannot drift apart.
 
 At most three calls, and only on the way to a miss; one call in the common case. On a miss
 with no usable domain, the events path creates nothing; the AddressFeed path creates a
@@ -1598,7 +1612,7 @@ owns retained resources.
 
 ## Testing
 
-`pytest` — 619 tests, offline, about ten seconds. `pip install -r requirements-dev.txt` first; the
+`pytest` — 621 tests, offline, about ten seconds. `pip install -r requirements-dev.txt` first; the
 system `python3` is 3.9 without boto3, so use a venv on 3.13 to match the runtime.
 
 ### Verifying a live deployment
