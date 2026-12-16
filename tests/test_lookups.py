@@ -301,6 +301,32 @@ class TestCustomerDomains:
                              current_domain="acme.example")
         assert lookups.customer_domains("000000000032") == ["acme.example"]
 
+    def test_an_undelivered_current_address_falls_back_to_a_landed_one(self, fake_feeds):
+        """A pointer into a row that has not arrived is not evidence of no domain.
+
+        Accounts land ~00:37 and addresses ~05:56, so an account revised to point
+        at a new address is readable hours before that address is. Dropping the
+        domain we already hold would let the one-shot identification create a
+        permanent placeholder for a buyer whose corporate domain is on file.
+        """
+        self._with_revisions(fake_feeds, old_domain="acme.example",
+                             current_domain="pending.example")
+        fake_feeds["AddressFeed_V1"] = [
+            row for row in fake_feeds["AddressFeed_V1"]
+            if row["address_id"] != "addr-current-yyy="
+        ]
+        import lookups as _lookups
+
+        _lookups.reset()
+        assert lookups.customer_domains("000000000032") == ["acme.example"]
+
+    def test_the_fallback_never_outranks_a_landed_current_address(self, fake_feeds):
+        """It is reached only when the current revision yields nothing, so it
+        cannot resurrect the stale-domain bug it sits next to."""
+        self._with_revisions(fake_feeds, old_domain="former.example",
+                             current_domain="acme.example")
+        assert lookups.customer_domains("000000000032") == ["acme.example"]
+
     def test_gathers_both_fields_of_the_current_revision(self, fake_feeds):
         """Account 1's newer revision points at `addr-second-ccc=`."""
         assert lookups.customer_domains("000000000001") == ["northwind.example"]

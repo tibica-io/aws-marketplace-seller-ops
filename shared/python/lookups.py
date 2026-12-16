@@ -128,19 +128,37 @@ def customer_domains(account_ref):
 
     `_index()` already resolves an account ref to its newest revision, so both
     fields below are the ones in force today.
+
+    **A current pointer whose address row has not landed falls back to the ones
+    that have.** The account feed lands ≈00:37 and addresses ≈05:56, so an
+    account revised to point at a new address is readable hours before that
+    address is — and a pointer into a row that does not exist yet is not
+    evidence the buyer has no domain, it is evidence the feed is mid-delivery.
+    Reading only the current revision would drop a corporate domain we already
+    hold and let the one-shot identification create a permanent placeholder.
+    The fallback is ordered newest-first and is reached only when the current
+    revision yields nothing at all, so it can never outrank a live address —
+    which is the bug this function was rewritten to fix.
     """
     account = _index(ACCOUNT_FEED, "account_id", "aws_account_id").get(_clean(account_ref))
     if not account:
         return []
 
     addresses = _index(ADDRESS_FEED, "address_id")
-    domains = []
-    for field in ("mailing_address_id", "tax_address_id"):
-        address = addresses.get(_clean(account.get(field)))
-        domain = _clean((address or {}).get("email_domain"))
-        if domain and domain not in domains:
-            domains.append(domain)
-    return domains
+
+    def collect(address_ids):
+        found = []
+        for address_id in address_ids:
+            address = addresses.get(_clean(address_id))
+            domain = _clean((address or {}).get("email_domain"))
+            if domain and domain not in found:
+                found.append(domain)
+        return found
+
+    current = collect(account.get(field) for field in ("mailing_address_id", "tax_address_id"))
+    if current:
+        return current
+    return collect(reversed(account_address_ids(account)))
 
 
 def company_name(account_ref):

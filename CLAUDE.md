@@ -827,6 +827,23 @@ never retried. `_index()` already resolves an account ref to its newest revision
 `customer_domain()` is now the first of this list, so the Slack hint and the CRM's choice
 cannot drift apart.
 
+**A current pointer whose address row has not landed falls back to the ones that have.**
+Accounts land ≈00:37 and addresses ≈05:56, so an account revised to point at a new address is
+readable for hours before that address is, and a pointer into a row that does not exist yet
+means the feed is mid-delivery, not that the buyer has no domain. The fallback is newest-first
+and fires only when the current revision yields nothing at all, so it can never outrank a live
+address — the distinction that keeps it from being the stale-domain bug again.
+
+> [!NOTE]
+> **"Current revision" here means greatest `update_date`, not greatest `valid_from`.** That is
+> `_index()`'s definition and it is used by every lookup in the module, so a correction written
+> today against an older revision can supply a superseded domain. Fixing it for
+> `customer_domains()` alone would make this one helper disagree with `customer()` and
+> `company_name()` about which revision is in force, which is the drift the shared list exists
+> to prevent. It is a property of `_index()` and belongs to a change that moves every lookup
+> together, with measurement over the real feeds first — no observed account has been corrected
+> out of order.
+
 At most three calls, and only on the way to a miss; one call in the common case. On a miss
 with no usable domain, the events path creates nothing; the AddressFeed path creates a
 placeholder.
@@ -1612,7 +1629,7 @@ owns retained resources.
 
 ## Testing
 
-`pytest` — 621 tests, offline, about ten seconds. `pip install -r requirements-dev.txt` first; the
+`pytest` — 623 tests, offline, about ten seconds. `pip install -r requirements-dev.txt` first; the
 system `python3` is 3.9 without boto3, so use a venv on 3.13 to match the runtime.
 
 ### Verifying a live deployment
