@@ -301,13 +301,15 @@ class TestCustomerDomains:
                              current_domain="acme.example")
         assert lookups.customer_domains("000000000032") == ["acme.example"]
 
-    def test_an_undelivered_current_address_falls_back_to_a_landed_one(self, fake_feeds):
-        """A pointer into a row that has not arrived is not evidence of no domain.
+    def test_an_undelivered_current_address_reads_as_no_domain(self, fake_feeds):
+        """A known gap, pinned so a change to it is deliberate.
 
         Accounts land ~00:37 and addresses ~05:56, so an account revised to point
-        at a new address is readable hours before that address is. Dropping the
-        domain we already hold would let the one-shot identification create a
-        permanent placeholder for a buyer whose corporate domain is on file.
+        at a new address is readable for hours before that address is, and a
+        domain already on file goes unused in that window. Long-standing
+        `customer_domain()` behaviour, not new here. A history fallback has to
+        rank revisions, and that ranking is what this function has repeatedly got
+        wrong, so closing it properly is its own change.
         """
         self._with_revisions(fake_feeds, old_domain="acme.example",
                              current_domain="pending.example")
@@ -318,14 +320,7 @@ class TestCustomerDomains:
         import lookups as _lookups
 
         _lookups.reset()
-        assert lookups.customer_domains("000000000032") == ["acme.example"]
-
-    def test_the_fallback_never_outranks_a_landed_current_address(self, fake_feeds):
-        """It is reached only when the current revision yields nothing, so it
-        cannot resurrect the stale-domain bug it sits next to."""
-        self._with_revisions(fake_feeds, old_domain="former.example",
-                             current_domain="acme.example")
-        assert lookups.customer_domains("000000000032") == ["acme.example"]
+        assert lookups.customer_domains("000000000032") == []
 
     def test_gathers_both_fields_of_the_current_revision(self, fake_feeds):
         """Account 1's newer revision points at `addr-second-ccc=`."""

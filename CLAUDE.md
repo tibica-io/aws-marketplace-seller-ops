@@ -827,12 +827,24 @@ never retried. `_index()` already resolves an account ref to its newest revision
 `customer_domain()` is now the first of this list, so the Slack hint and the CRM's choice
 cannot drift apart.
 
-**A current pointer whose address row has not landed falls back to the ones that have.**
-Accounts land ≈00:37 and addresses ≈05:56, so an account revised to point at a new address is
-readable for hours before that address is, and a pointer into a row that does not exist yet
-means the feed is mid-delivery, not that the buyer has no domain. The fallback is newest-first
-and fires only when the current revision yields nothing at all, so it can never outrank a live
-address — the distinction that keeps it from being the stale-domain bug again.
+**Known gap: a pointer into an address row that has not landed reads as no domain.** Accounts
+land ≈00:37 and addresses ≈05:56, so an account revised to point at a new address is readable
+for hours before that address is, and in that window a corporate domain already on file goes
+unused — which on the AddressFeed path can mean a placeholder for a buyer we could have named.
+This is long-standing `customer_domain()` behaviour, not something the CRM work introduced, and
+it is pinned by `test_an_undelivered_current_address_reads_as_no_domain` so changing it is
+deliberate.
+
+**It was closed with a history fallback for one commit, and that is worth knowing about before
+trying again.** Falling back to earlier revisions means *ranking* revisions, which is the thing
+this function has got wrong three times. Reversing `account_address_ids()` looks newest-first
+and is not: it reads tax before mailing, and its dedup-by-first-seen sinks an address that is
+still current but was first seen long ago. It also re-opens the veto — with no current address
+resolving, a long-replaced skip domain decides the account through
+`hubspot.preferred_domain()`. And "no domain from the current revision" is not the same
+question as "the row has not landed": a delivered address with a blank `email_domain` is
+settled information, so reviving history there is simply wrong. A real fix walks revisions
+newest-first by a ranking key, which is the `valid_from` question below.
 
 > [!WARNING]
 > **"Current revision" here means greatest `update_date`, not greatest `valid_from`, and the
@@ -1634,7 +1646,7 @@ owns retained resources.
 
 ## Testing
 
-`pytest` — 623 tests, offline, about ten seconds. `pip install -r requirements-dev.txt` first; the
+`pytest` — 622 tests, offline, about ten seconds. `pip install -r requirements-dev.txt` first; the
 system `python3` is 3.9 without boto3, so use a venv on 3.13 to match the runtime.
 
 ### Verifying a live deployment
