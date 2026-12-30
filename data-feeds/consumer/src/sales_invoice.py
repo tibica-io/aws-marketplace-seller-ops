@@ -146,14 +146,32 @@ def customer_block(broker=None):
     return list(CUSTOMER)
 
 
-# One ground, because there is one customer. The EU note used to cite Article 9a,
-# which explains why AWS invoices the *end buyer* in its own name and says
-# nothing about our supply to AWS — the accountant read the document on
-# 2026-11-20 and said exactly that.
-VAT_NOTE = (
-    "VAT 0%. The customer is established outside the European Union, so the supply "
-    "is outside the scope of Estonian VAT."
-)
+# **A VAT note is the law where the seller is registered, so it cannot be a
+# literal in a repository anyone can deploy.** It sat here as one for a year,
+# naming Estonia, which was right for the operator who wrote it and silently
+# wrong for everybody else: a German seller's invoice would have declared itself
+# outside the scope of *Estonian* VAT under a German VAT number, and a US
+# seller's domestic supply would have cited an EU place-of-supply rule. Nothing
+# failed, nothing logged, and the document went to an accountant.
+#
+# So the note is configuration. `JURISDICTION` is the shorthand — one key naming
+# a tax regime this file knows a note for — and `INVOICE_VAT_NOTE` overrides it
+# outright for a regime it does not. Neither set means no invoices at all, the
+# same gate `SUPPLIER` already stands behind: declining to issue is recoverable,
+# and a confidently wrong legal assertion is not.
+JURISDICTION = (settings.get("INVOICE_JURISDICTION") or "").strip().upper()
+
+# The EU note used to cite Article 9a, which explains why AWS invoices the *end
+# buyer* in its own name and says nothing about our supply to AWS — the
+# accountant read the document on 2026-11-20 and said exactly that.
+VAT_NOTES = {
+    "EE": (
+        "VAT 0%. The customer is established outside the European Union, so the "
+        "supply is outside the scope of Estonian VAT."
+    ),
+}
+
+VAT_NOTE = settings.get("INVOICE_VAT_NOTE") or VAT_NOTES.get(JURISDICTION, "")
 
 
 def vat_amounts(gross, rate=None, inclusive=None):
@@ -216,12 +234,15 @@ def vat_note(broker=None, rate=None, inclusive=None):
         "AWS disbursed against this sale."
     )
     return (
-        f"VAT {rate * 100:.0f}% charged as set by InvoiceVatRate. This overrides "
+        f"VAT {rate * 100:.0f}% charged as set by invoice.vat_rate. This overrides "
         "the zero-rating this supply otherwise carries; confirm the treatment "
         f"before issuing. {placement}"
     )
 
-DESCRIPTION = "Software development services supplied through AWS Marketplace"
+# What was actually supplied. Not a legal assertion like the VAT note, so a
+# neutral default is safe — but it is still the operator's trade, and a seller
+# shipping a database or a dataset is not supplying software development.
+DESCRIPTION = settings.get("INVOICE_DESCRIPTION") or "Services supplied through AWS Marketplace"
 
 # A payout's components must reconstruct the payout. They always have, across
 # every payout in the feed's history, but an invoice built from a decomposition
@@ -366,6 +387,22 @@ def invoices_for(rows, announce=None):
     if not SUPPLIER:
         print("INVOICE_SUPPLIER is not configured: raising no sales invoices")
         return []
+    if not VAT_NOTE:
+        # Naming the right one of the two. A seller who set `DE` and no note is
+        # not missing the jurisdiction key, and telling them they are sends them
+        # to check a setting that is already correct.
+        cause = (
+            f"INVOICE_JURISDICTION is {JURISDICTION!r}, which this repository "
+            "ships no VAT note for, and INVOICE_VAT_NOTE is empty"
+            if JURISDICTION
+            else "neither INVOICE_JURISDICTION nor INVOICE_VAT_NOTE is configured"
+        )
+        print(
+            f"{cause}: raising no sales invoices. An invoice has to state why it "
+            "charges the VAT it charges, and that is the law where you are "
+            "registered, not something this code can assume."
+        )
+        return []
     groups, _ = cards.disbursement_groups(feeds.latest_per_entity(feeds.BILLING_FEED, rows))
 
     wanted = None
@@ -501,7 +538,7 @@ def render(invoice):
     )
     if invoice["fee_vat"]:
         withheld += (
-            f" and {money(invoice['fee_vat'])} {currency} of AWS's Estonian VAT on that fee"
+            f" and {money(invoice['fee_vat'])} {currency} of AWS's VAT on that fee"
         )
         retained = (
             "The retained amounts are AWS's own charge to us and are invoiced "

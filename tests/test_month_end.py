@@ -256,8 +256,8 @@ class TestFeeDocuments:
 
     def test_the_entity_decides_the_treatment_not_the_invoice_id(self, august_summaries):
         entries = month_end.fees(august_summaries)
-        assert entries[0]["estonian_vat"] is True
-        assert entries[1]["estonian_vat"] is False
+        assert entries[0]["eu_vat"] is True
+        assert entries[1]["eu_vat"] is False
 
     def test_the_issue_date_is_read_in_utc_not_the_local_timezone(self):
         """botocore returns `IssuedDate` in `tzlocal()` — the timezone of whoever
@@ -432,7 +432,7 @@ class TestFeeBreakdown:
 
 
 class TestTotals:
-    def test_only_estonian_vat_is_reclaimable_and_it_is_in_the_filing_currency(
+    def test_only_eu_vat_is_reclaimable_and_it_is_in_the_filing_currency(
         self, august_summaries
     ):
         figures = month_end.totals([], month_end.fees(august_summaries))
@@ -462,7 +462,7 @@ class TestPack:
         with neither is not.
         """
         sale_entries = month_end.sales([sale_row("EUMPIN-1", "09", 400.0)])
-        payload, missing = month_end.build_pack(
+        payload, missing, _skipped = month_end.build_pack(
             "2026-08", sale_entries, month_end.fees(august_summaries), lambda invoice: None
         )
         names = zipfile.ZipFile(io.BytesIO(payload)).namelist()
@@ -478,7 +478,7 @@ class TestPack:
 
     def test_documents_are_filed_by_side(self, august_summaries):
         sale_entries = month_end.sales([sale_row("EUMPIN-1", "09", 400.0)])
-        payload, missing = month_end.build_pack(
+        payload, missing, _skipped = month_end.build_pack(
             "2026-08", sale_entries, month_end.fees(august_summaries), lambda invoice: b"%PDF-1.4"
         )
         names = zipfile.ZipFile(io.BytesIO(payload)).namelist()
@@ -497,7 +497,7 @@ class TestPack:
         """
         asked = []
         sale_entries = month_end.sales([sale_row("EUMPIN-1", "09", 400.0)])
-        payload, missing = month_end.build_pack(
+        payload, missing, _skipped = month_end.build_pack(
             "2026-08",
             sale_entries,
             month_end.fees(august_summaries),
@@ -537,7 +537,7 @@ class TestPack:
 
     def test_the_fee_schedule_labels_every_line_with_its_treatment(self, august_summaries):
         text = month_end.fees_csv(month_end.fees(august_summaries))
-        assert "Estonian VAT - deductible input VAT" in text
+        assert "EU VAT - deductible input VAT" in text
         assert "No VAT - non-EU supplier, reverse charge" in text
 
     def test_the_fee_schedule_names_the_buyer_without_slack_markup(
@@ -561,7 +561,7 @@ class TestPack:
         assert "agmt-00000000000000002" in text
         assert "`" not in text
 
-    def test_the_sales_schedule_states_that_we_charge_no_estonian_vat(self):
+    def test_the_sales_schedule_states_that_we_charge_no_eu_vat(self):
         text = month_end.sales_csv(month_end.sales([sale_row("EUMPIN-1", "09", 400.0)]))
         assert "Art 9a / Art 28" in text
 
@@ -786,7 +786,7 @@ class TestOurInvoicesToAws:
         raised = month_end.self_invoices(self.payout(), "2026-08")
         assert len(raised) == 1
 
-        payload, missing = month_end.build_pack(
+        payload, missing, _skipped = month_end.build_pack(
             "2026-08", [], [], lambda invoice: None, raised
         )
         names = zipfile.ZipFile(io.BytesIO(payload)).namelist()
@@ -829,7 +829,7 @@ class TestOurInvoicesToAws:
             raise RuntimeError("no font")
 
         monkeypatch.setattr(month_end.sales_invoice, "render", explode)
-        payload, missing = month_end.build_pack(
+        payload, missing, _skipped = month_end.build_pack(
             "2026-08", [], [], lambda invoice: None, raised
         )
         names = zipfile.ZipFile(io.BytesIO(payload)).namelist()
@@ -841,7 +841,7 @@ class TestOurInvoicesToAws:
         document, so a failure is a bug rather than an absent upstream file, and
         a pack that drops one silently looks complete."""
         fee_entries = [
-            {"invoice": "IINEE26-0000", "date": "2026-08-01", "entity": "", "estonian_vat": False,
+            {"invoice": "IINEE26-0000", "date": "2026-08-01", "entity": "", "eu_vat": False,
              "currency": "USD", "fee": "1.00", "vat": "0.00", "total": "1.00",
              "filing_currency": "USD", "filing_total": "1.00", "filing_vat": "0.00",
              "commercial": "", "agreement": "", "account": ""}
@@ -851,7 +851,7 @@ class TestOurInvoicesToAws:
             raise RuntimeError("no font")
 
         monkeypatch.setattr(month_end.fee_invoice, "render", explode)
-        _, missing = month_end.build_pack(
+        _, missing, _skipped = month_end.build_pack(
             "2026-08", [], fee_entries, lambda invoice: b"%PDF-1.4"
         )
         assert missing == ["IINEE26-0000"]
@@ -913,7 +913,7 @@ class TestPackCap:
         """
         monkeypatch.setattr(month_end, "MAX_PACK_INVOICES", 4)
         fee_entries = [
-            {"invoice": f"IINEE26-{n}", "date": "2026-08-01", "entity": "", "estonian_vat": False,
+            {"invoice": f"IINEE26-{n}", "date": "2026-08-01", "entity": "", "eu_vat": False,
              "currency": "USD", "fee": "1.00", "vat": "0.00", "total": "1.00",
              "filing_currency": "USD", "filing_total": "1.00", "filing_vat": "0.00",
              "commercial": "", "agreement": "", "account": ""}
@@ -928,7 +928,7 @@ class TestPackCap:
             for n in range(3)
         ]
         monkeypatch.setattr(month_end.sales_invoice, "render", lambda invoice: b"%PDF-1.4")
-        payload, _ = month_end.build_pack(
+        payload, _, _skipped = month_end.build_pack(
             "2026-08", [], fee_entries, lambda invoice: b"%PDF-1.4", raised
         )
         pdfs = [n for n in zipfile.ZipFile(io.BytesIO(payload)).namelist() if n.endswith(".pdf")]
@@ -938,3 +938,56 @@ class TestPackCap:
         # The budget was spent before the restatements, and they are the third
         # claim on it rather than a fourth exemption from it.
         assert sum(1 for n in pdfs if n.startswith("fees-as-purchase-invoices/")) == 0
+
+
+class TestASkippedRestatementIsNotAMissingDocument:
+    """`missing` means AWS would not serve a document and the card blames the
+    1 June 2025 retention cutoff. A restatement this code declined to draw is
+    our own decision, and AWS's invoice for the same charge is in the pack —
+    so reporting it under that sentence sends the reader after a retention
+    problem that does not exist, and lists the id twice when the fetch for it
+    failed as well.
+    """
+
+    FEES = [
+        {"invoice": "EUINEE26-00000", "date": "2026-08-01", "entity": "AWS EMEA SARL",
+         "eu_vat": True, "currency": "USD", "fee": "86.19", "vat": "17.28",
+         "total": "103.47", "filing_currency": "EUR", "filing_total": "89.28",
+         "filing_vat": "17.28", "commercial": "", "agreement": "", "account": ""},
+    ]
+
+    def test_a_skipped_restatement_is_reported_separately(self, monkeypatch):
+        monkeypatch.setitem(month_end.fee_invoice.SUPPLIERS, "AWS_EUROPE", [])
+        monkeypatch.setitem(month_end.fee_invoice.NOTES, "AWS_EUROPE", "")
+        _, missing, skipped = month_end.build_pack(
+            "2026-08", [], self.FEES, lambda invoice_id: None
+        )
+        assert skipped == ["EUINEE26-00000"]
+        assert missing.count("EUINEE26-00000") <= 1
+
+    def test_the_card_does_not_blame_retention_for_it(self):
+        _, blocks = month_end.card(
+            "2026-08", [], self.FEES, month_end.totals([], self.FEES, []),
+            [], (), (), ["EUINEE26-00000"],
+        )
+        text = str(blocks)
+        assert "No purchase-invoice restatement for 1" in text
+        assert "1 June 2025" not in text
+
+    def test_it_does_not_claim_a_document_that_was_never_written(self):
+        """The consolation — "AWS's own invoice is in the pack" — is false when
+        the fee PDF fetch failed too, and that id is in `missing` as well."""
+        _, blocks = month_end.card(
+            "2026-08", [], self.FEES, month_end.totals([], self.FEES, []),
+            ["EUINEE26-00000"], (), (), ["EUINEE26-00000"],
+        )
+        text = str(blocks)
+        assert "no document in the pack" in text
+        assert "is in the pack under fees/" not in text
+
+    def test_it_does_say_so_when_aws_did_serve_its_invoice(self):
+        _, blocks = month_end.card(
+            "2026-08", [], self.FEES, month_end.totals([], self.FEES, []),
+            [], (), (), ["EUINEE26-00000"],
+        )
+        assert "in the pack under fees/" in str(blocks)

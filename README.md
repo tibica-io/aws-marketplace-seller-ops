@@ -44,10 +44,25 @@ overrides any single value, which keeps the tests offline.
 | Mention on VAT invoices | `slack.vat_mention` | `SLACK_VAT_MENTION` |
 | HubSpot record link | `hubspot.company_url_prefix` | `HUBSPOT_COMPANY_URL_PREFIX` |
 | Domains never made a company | `hubspot.skip_domains` | `HUBSPOT_SKIP_DOMAINS` |
+| **VAT jurisdiction** — picks every legal note; unset raises no invoices | `invoice.jurisdiction` | `INVOICE_JURISDICTION` |
+| Legal notes, for a jurisdiction not shipped | `invoice.vat_note`, `invoice.fee_eu_note`, `invoice.fee_non_eu_note` | `INVOICE_VAT_NOTE`, `INVOICE_FEE_EU_NOTE`, `INVOICE_FEE_NON_EU_NOTE` |
+| AWS's EU establishment that bills you | `invoice.fee_eu_supplier` | `INVOICE_FEE_EU_SUPPLIER` (pipe-separated) |
 | Invoice issuer / bank block | `invoice.supplier`, `invoice.bank_details` | `INVOICE_SUPPLIER`, `INVOICE_BANK_DETAILS` (pipe-separated) |
+| Who signs the invoice | `invoice.signatory` | `INVOICE_SIGNATORY` |
+| What you supplied, as the invoice line | `invoice.description` | `INVOICE_DESCRIPTION` |
 | Invoice number prefix | `invoice.number_prefix` | `INVOICE_NUMBER_PREFIX` |
 | Invoice VAT rate, and whether it is inside the payout | `invoice.vat_rate`, `invoice.vat_inclusive` | `INVOICE_VAT_RATE`, `INVOICE_VAT_INCLUSIVE` |
+| Name for the reclaimable tax in month-end headings | `invoice.vat_label` | `INVOICE_VAT_LABEL` |
 | Slack / HubSpot token | Secrets Manager | `SLACK_TOKEN`, `HUBSPOT_TOKEN` |
+
+> [!IMPORTANT]
+> **The invoicing half of this repository assumes a VAT-registered seller and
+> ships legal notes for one jurisdiction, `EE`.** Set `invoice.jurisdiction` to
+> `EE` and you get those; set it to anything else and you must write the notes
+> yourself, from your own accountant's wording. Leave it unset and no invoices
+> are raised at all — deliberately, because a declined invoice is recoverable
+> and a confidently wrong legal assertion on a document an accountant files is
+> not. The Slack notification half has no jurisdiction and needs none of this.
 
 ## Tests
 

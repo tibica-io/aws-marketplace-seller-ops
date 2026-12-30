@@ -416,6 +416,22 @@ def check_invoice_rendering(ctx, report):
         )
         return
 
+    # **`render()` succeeding does not mean an invoice is ever raised.** The two
+    # are separate gates: `invoices_for()` declines without a VAT note, while
+    # `render()` is handed a built invoice and will happily draw one. Checking
+    # only the renderer would report a green deployment that silently issues
+    # nothing — the exact failure this script exists to catch, and the reason it
+    # already refuses to treat a skip as a pass.
+    if not sales_invoice.VAT_NOTE:
+        detail = (
+            f"invoice.jurisdiction is {sales_invoice.JURISDICTION!r}, which ships no VAT "
+            "note, and invoice.vat_note is empty"
+            if sales_invoice.JURISDICTION
+            else "neither invoice.jurisdiction nor invoice.vat_note is set"
+        )
+        report.record(FAIL, "invoice rendering", f"{detail}: no sales invoice is ever raised")
+        return
+
     # Through `vat_amounts` rather than as three hand-written numbers, so this
     # renders under the treatment the environment is actually configured for and
     # a hand-written fixture cannot drift from what `invoice_from` builds.
