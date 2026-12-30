@@ -36,11 +36,13 @@ env:
   # Every SSM parameter and secret is built from it, and the deploys below pass
   # the parameter *names* explicitly: CloudFormation cannot !Sub a parameter's
   # Default, so a template default can only ever name one operator's prefix.
+  #
+  # **Everything below is derived from it.** The four stack names used to be
+  # written out beside it, so changing the prefix renamed the parameters and
+  # left the stacks called something else -- and setup.md told the reader this
+  # was "the one value that has to be set in two places", which was wrong in a
+  # way that stops them looking for the other six.
   PROJECT_PREFIX: perfsys-aws-seller-marketplace
-  STACK_EVENTS: perfsys-aws-seller-marketplace
-  STACK_CONSUMER: perfsys-aws-seller-marketplace-data-feeds-consumer
-  STACK_CATALOG: perfsys-aws-seller-marketplace-data-feeds-catalog
-  STACK_INFRA: perfsys-aws-seller-marketplace-commerce-analytics-customer-data
 
 concurrency:
   # Two deploys of one stack at once leaves CloudFormation in UPDATE_IN_PROGRESS
@@ -122,7 +124,7 @@ jobs:
         run: |
           sam deploy \
             --config-file "$SAM_CONFIG" \
-            --stack-name "$STACK_EVENTS" \
+            --stack-name "$PROJECT_PREFIX" \
             --region "$AWS_REGION" \
             --capabilities CAPABILITY_IAM \
             --resolve-s3 \
@@ -130,6 +132,7 @@ jobs:
             --no-fail-on-empty-changeset \
             --parameter-overrides \
               "ProjectPrefix=$PROJECT_PREFIX" \
+              "DataFeedsBucket=$PROJECT_PREFIX-commerce-analytics-customer-data" \
               "DataFeedsKmsKeyArnParameter=/$PROJECT_PREFIX/data-feeds/kms-key-arn"
 
       - name: Deploy the data feeds consumer
@@ -137,7 +140,7 @@ jobs:
           sam deploy \
             --config-file "$SAM_CONFIG" \
             --template-file data-feeds/consumer/.aws-sam/build/template.yaml \
-            --stack-name "$STACK_CONSUMER" \
+            --stack-name "$PROJECT_PREFIX-data-feeds-consumer" \
             --region "$AWS_REGION" \
             --capabilities CAPABILITY_IAM \
             --resolve-s3 \
@@ -145,6 +148,8 @@ jobs:
             --no-fail-on-empty-changeset \
             --parameter-overrides \
               "ProjectPrefix=$PROJECT_PREFIX" \
+              "DataFeedsBucket=$PROJECT_PREFIX-commerce-analytics-customer-data" \
+              "EventCardTableName=$PROJECT_PREFIX-event-cards" \
               "DataFeedsTopicArnParameter=/$PROJECT_PREFIX/data-feeds/topic-arn" \
               "DataFeedsKmsKeyArnParameter=/$PROJECT_PREFIX/data-feeds/kms-key-arn"
 
@@ -155,7 +160,7 @@ jobs:
         # end-to-end check of layer, handler and Slack client construction.
         run: |
           aws lambda invoke --region "$AWS_REGION" \
-            --function-name "$STACK_EVENTS-events-handler" \
+            --function-name "$PROJECT_PREFIX-events-handler" \
             --payload '{"detail-type":"CI smoke test","source":"ci","detail":{}}' \
             --cli-binary-format raw-in-base64-out /dev/stdout
 
@@ -191,13 +196,14 @@ jobs:
         # CAPABILITY_NAMED_IAM because the crawler's role is named.
         run: |
           aws cloudformation deploy \
-            --stack-name "$STACK_CATALOG" \
+            --stack-name "$PROJECT_PREFIX-data-feeds-catalog" \
             --template-file data-feeds/catalog/template.yaml \
             --capabilities CAPABILITY_NAMED_IAM \
             --no-fail-on-empty-changeset \
             --region "$AWS_REGION" \
             --parameter-overrides \
               "ProjectPrefix=$PROJECT_PREFIX" \
+              "DataFeedsBucketName=$PROJECT_PREFIX-commerce-analytics-customer-data" \
               "DataFeedsKmsKeyArnParameter=/$PROJECT_PREFIX/data-feeds/kms-key-arn"
 
       - name: Repair the table schemas
@@ -234,7 +240,7 @@ jobs:
           NAME="ci-${GITHUB_SHA::12}-${GITHUB_RUN_ATTEMPT}"
           echo "name=$NAME" >> "$GITHUB_OUTPUT"
           aws cloudformation create-change-set \
-            --stack-name "$STACK_INFRA" \
+            --stack-name "$PROJECT_PREFIX-commerce-analytics-customer-data" \
             --change-set-name "$NAME" \
             --template-body file://data-feeds/infra/template.yaml \
             --parameters ParameterKey=S3BucketName,UsePreviousValue=true \
@@ -244,7 +250,7 @@ jobs:
           # Waiting rather than polling by hand: a change set that fails to
           # create because it contains no changes is the common, benign case.
           aws cloudformation wait change-set-create-complete \
-            --stack-name "$STACK_INFRA" --change-set-name "$NAME" \
+            --stack-name "$PROJECT_PREFIX-commerce-analytics-customer-data" --change-set-name "$NAME" \
             --region "$AWS_REGION" || true
 
       - name: Refuse any change that would replace a resource
@@ -254,7 +260,7 @@ jobs:
         # diff at the end of a long day.
         run: |
           set -euo pipefail
-          CS=(--stack-name "$STACK_INFRA"
+          CS=(--stack-name "$PROJECT_PREFIX-commerce-analytics-customer-data"
               --change-set-name "${{ steps.changeset.outputs.name }}"
               --region "$AWS_REGION")
 
@@ -288,8 +294,8 @@ jobs:
         run: |
           set -euo pipefail
           aws cloudformation execute-change-set \
-            --stack-name "$STACK_INFRA" \
+            --stack-name "$PROJECT_PREFIX-commerce-analytics-customer-data" \
             --change-set-name "${{ steps.changeset.outputs.name }}" \
             --region "$AWS_REGION"
           aws cloudformation wait stack-update-complete \
-            --stack-name "$STACK_INFRA" --region "$AWS_REGION"
+            --stack-name "$PROJECT_PREFIX-commerce-analytics-customer-data" --region "$AWS_REGION"

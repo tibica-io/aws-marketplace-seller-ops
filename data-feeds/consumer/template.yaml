@@ -10,7 +10,6 @@ Description: >
 Parameters:
   ProjectPrefix:
     Type: String
-    Default: perfsys-aws-seller-marketplace
     Description: A prefix used to name all resources for easy identification.
 
   # Everything an operator configures lives outside this template: the tokens in
@@ -31,7 +30,12 @@ Parameters:
   DataFeedsBucket:
     Type: String
     Description: Name of the S3 bucket holding data feed CSVs.
-    Default: perfsys-aws-seller-marketplace-commerce-analytics-customer-data
+    # **No default.** It named one operator's bucket until 2026-12-30, and the
+    # workflow never overrode it, so a second adopter deployed four green stacks
+    # whose Lambdas read a bucket in somebody else's account. Nothing failed:
+    # lookups are built to degrade to raw ids, so the cards posted and simply
+    # never resolved a name. A required parameter is a loud failure; a wrong
+    # default is a silent one, and this one was invisible for days.
 
   DataFeedsKmsKeyArnParameter:
     Type: AWS::SSM::Parameter::Value<String>
@@ -49,7 +53,11 @@ Parameters:
       events stack; read-only here. Referenced by name, not !ImportValue, so the
       two stacks keep independent deploy orders — an absent table degrades to no
       identification being posted. Set to an empty string to disable.
-    Default: perfsys-aws-seller-marketplace-event-cards
+    # **No default**, for the reason the bucket above has none, with a sharper
+    # edge: the events stack creates `${ProjectPrefix}-event-cards` while this
+    # one read the literal. A changed prefix made the two disagree, and the
+    # documented behaviour of an absent table is to post no identification at
+    # all -- indistinguishable from working correctly.
 
 Resources:
 

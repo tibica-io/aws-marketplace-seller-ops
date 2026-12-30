@@ -8,7 +8,6 @@ Description: >
 Parameters:
   ProjectPrefix:
     Type: String
-    Default: perfsys-aws-seller-marketplace
     Description: A prefix used to name all resources for easy identification.
 
   # Everything an operator configures lives outside this template: the tokens in
@@ -20,7 +19,12 @@ Parameters:
     Description: >
       Data feeds bucket, read to turn product codes and account ids in events
       into names. Events still post if it is unreachable, just with raw ids.
-    Default: perfsys-aws-seller-marketplace-commerce-analytics-customer-data
+    # **No default.** It named one operator's bucket until 2026-12-30, and the
+    # workflow never overrode it, so a second adopter deployed four green stacks
+    # whose Lambdas read a bucket in somebody else's account. Nothing failed:
+    # lookups are built to degrade to raw ids, so the cards posted and simply
+    # never resolved a name. A required parameter is a loud failure; a wrong
+    # default is a silent one, and this one was invisible for days.
 
   DataFeedsKmsKeyArnParameter:
     # Named *Parameter rather than reusing the old String parameter's name on
