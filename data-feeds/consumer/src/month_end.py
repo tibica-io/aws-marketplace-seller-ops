@@ -816,10 +816,23 @@ def build_pack(period, sale_entries, fee_entries, fetch_pdf, self_entries=()):
                 # configure something that is already there.
                 key = fee_invoice.entity_key(entry)
                 lacking = "issuer" if not fee_invoice.SUPPLIERS[key] else "VAT note"
+                # The consolation only holds if AWS actually served its own
+                # document. The fee fetch runs earlier in this same function, so
+                # a failure for this id is already in `missing`, and telling the
+                # reader to look under `fees/` for a file that was never written
+                # is the kind of confident wrong sentence this pack keeps
+                # producing. Check before claiming it.
+                served = entry["invoice"] not in missing
+                consolation = (
+                    "AWS's own invoice for this charge is still in the pack."
+                    if served
+                    else "AWS did not serve its own invoice for this charge either, "
+                    "so the pack carries no document for it at all."
+                )
                 print(
                     f"{entry['invoice']}: no {lacking} configured for this "
                     f"jurisdiction ({key}), so no purchase-invoice restatement. "
-                    "AWS's own invoice for this charge is still in the pack."
+                    f"{consolation}"
                 )
                 skipped.append(entry["invoice"])
                 continue
@@ -893,14 +906,22 @@ def card(period, sale_entries, fee_entries, figures, missing, unbilled=(), self_
             )
         )
     if skipped:
+        undocumented = [invoice_id for invoice_id in skipped if invoice_id in missing]
         blocks.append(
             formatting.context(
                 f"No purchase-invoice restatement for {len(skipped)}: "
                 + ", ".join(skipped[:5])
                 + (" …" if len(skipped) > 5 else "")
                 + ". This jurisdiction has no issuer or note configured for that "
-                "AWS entity, so the posting copy was not drawn. AWS's own invoice "
-                "for each is in the pack under fees/."
+                "AWS entity, so the posting copy was not drawn."
+                + (
+                    " AWS's own invoice for each is in the pack under fees/."
+                    if not undocumented
+                    else f" {len(undocumented)} of them have no document in the pack "
+                    "at all, because AWS would not serve its invoice either: "
+                    + ", ".join(undocumented[:5])
+                    + (" …" if len(undocumented) > 5 else "")
+                )
             )
         )
     return f"Month-end accounting pack: {period}", blocks

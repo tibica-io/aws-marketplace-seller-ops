@@ -973,3 +973,21 @@ class TestASkippedRestatementIsNotAMissingDocument:
         text = str(blocks)
         assert "No purchase-invoice restatement for 1" in text
         assert "1 June 2025" not in text
+
+    def test_it_does_not_claim_a_document_that_was_never_written(self):
+        """The consolation — "AWS's own invoice is in the pack" — is false when
+        the fee PDF fetch failed too, and that id is in `missing` as well."""
+        _, blocks = month_end.card(
+            "2026-08", [], self.FEES, month_end.totals([], self.FEES, []),
+            ["EUINEE26-00000"], (), (), ["EUINEE26-00000"],
+        )
+        text = str(blocks)
+        assert "no document in the pack" in text
+        assert "is in the pack under fees/" not in text
+
+    def test_it_does_say_so_when_aws_did_serve_its_invoice(self):
+        _, blocks = month_end.card(
+            "2026-08", [], self.FEES, month_end.totals([], self.FEES, []),
+            [], (), (), ["EUINEE26-00000"],
+        )
+        assert "in the pack under fees/" in str(blocks)
