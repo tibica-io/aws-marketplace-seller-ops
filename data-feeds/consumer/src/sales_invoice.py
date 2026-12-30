@@ -388,11 +388,19 @@ def invoices_for(rows, announce=None):
         print("INVOICE_SUPPLIER is not configured: raising no sales invoices")
         return []
     if not VAT_NOTE:
+        # Naming the right one of the two. A seller who set `DE` and no note is
+        # not missing the jurisdiction key, and telling them they are sends them
+        # to check a setting that is already correct.
+        cause = (
+            f"INVOICE_JURISDICTION is {JURISDICTION!r}, which this repository "
+            "ships no VAT note for, and INVOICE_VAT_NOTE is empty"
+            if JURISDICTION
+            else "neither INVOICE_JURISDICTION nor INVOICE_VAT_NOTE is configured"
+        )
         print(
-            "neither INVOICE_JURISDICTION nor INVOICE_VAT_NOTE is configured: "
-            "raising no sales invoices. An invoice has to state why it charges "
-            "the VAT it charges, and that is the law where you are registered, "
-            "not something this code can assume."
+            f"{cause}: raising no sales invoices. An invoice has to state why it "
+            "charges the VAT it charges, and that is the law where you are "
+            "registered, not something this code can assume."
         )
         return []
     groups, _ = cards.disbursement_groups(feeds.latest_per_entity(feeds.BILLING_FEED, rows))

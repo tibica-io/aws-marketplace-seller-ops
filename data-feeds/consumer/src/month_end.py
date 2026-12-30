@@ -759,6 +759,12 @@ def build_pack(period, sale_entries, fee_entries, fetch_pdf, self_entries=()):
     the log.
     """
     missing = []
+    # **Skipped is not missing.** `missing` means a document AWS would not serve
+    # and the card blames the 1 June 2025 retention cutoff for it. A restatement
+    # this code declined to draw is our own decision, the AWS invoice for the
+    # same charge is already in `fees/`, and the same id would otherwise appear
+    # in that list twice — once for a failed fetch and once for the skip.
+    skipped = []
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
         archive.writestr(f"{period}-sales.csv", sales_csv(sale_entries, self_entries))
@@ -804,14 +810,18 @@ def build_pack(period, sale_entries, fee_entries, fetch_pdf, self_entries=()):
         room = max(room - len(list(self_entries)[:room]), 0)
         for entry in fee_entries[:room]:
             if not fee_invoice.renderable(entry):
-                # No establishment block for this jurisdiction, so there is
-                # nobody to name as the supplier. AWS's own invoice is already
-                # in `fees/`; see `fee_invoice.renderable`.
+                # Naming which half is absent. `AWS_INC` always has its Seattle
+                # issuer, so a US fee can only be skipped for a missing note,
+                # and reporting that as a missing issuer sends the reader to
+                # configure something that is already there.
+                key = fee_invoice.entity_key(entry)
+                lacking = "issuer" if not fee_invoice.SUPPLIERS[key] else "VAT note"
                 print(
-                    f"{entry['invoice']}: no fee-invoice issuer configured for "
-                    "this jurisdiction, so no purchase-invoice restatement"
+                    f"{entry['invoice']}: no {lacking} configured for this "
+                    f"jurisdiction ({key}), so no purchase-invoice restatement. "
+                    "AWS's own invoice for this charge is still in the pack."
                 )
-                missing.append(entry["invoice"])
+                skipped.append(entry["invoice"])
                 continue
             try:
                 archive.writestr(
@@ -825,10 +835,10 @@ def build_pack(period, sale_entries, fee_entries, fetch_pdf, self_entries=()):
                 # a pack that silently drops one looks complete.
                 print(f"{entry['invoice']}: could not render the fee invoice: {error}")
                 missing.append(entry["invoice"])
-    return buffer.getvalue(), missing
+    return buffer.getvalue(), missing, skipped
 
 
-def card(period, sale_entries, fee_entries, figures, missing, unbilled=(), self_entries=()):
+def card(period, sale_entries, fee_entries, figures, missing, unbilled=(), self_entries=(), skipped=()):
     """The message the pack hangs off. Names the amounts, so the zip is optional."""
     headline = f"📊 Month-end accounting pack — {formatting.month_name(period)}"
     body = [
@@ -882,6 +892,17 @@ def card(period, sale_entries, fee_entries, figures, missing, unbilled=(), self_
                 "newer than that failing here is worth looking into."
             )
         )
+    if skipped:
+        blocks.append(
+            formatting.context(
+                f"No purchase-invoice restatement for {len(skipped)}: "
+                + ", ".join(skipped[:5])
+                + (" …" if len(skipped) > 5 else "")
+                + ". This jurisdiction has no issuer or note configured for that "
+                "AWS entity, so the posting copy was not drawn. AWS's own invoice "
+                "for each is in the pack under fees/."
+            )
+        )
     return f"Month-end accounting pack: {period}", blocks
 
 
@@ -921,11 +942,11 @@ def handler_entry(event, context):
         if unbilled:
             print(f"{period}: {len(unbilled)} sale(s) invoiced here but paid later")
 
-        payload, missing = build_pack(
+        payload, missing, skipped = build_pack(
             period, sale_entries, fee_entries, invoices.pdf, raised
         )
         fallback, blocks = card(
-            period, sale_entries, fee_entries, figures, missing, unbilled, raised
+            period, sale_entries, fee_entries, figures, missing, unbilled, raised, skipped
         )
 
         thread_ts = post(fallback, blocks)

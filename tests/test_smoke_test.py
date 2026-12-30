@@ -8,6 +8,7 @@ of those was the script's own fault.
 
 from botocore.exceptions import ClientError
 
+import sales_invoice
 import smoke_test
 
 
@@ -134,3 +135,35 @@ class TestSecretExists:
         )
         assert status == smoke_test.SKIP
         assert "neither" in message
+
+
+class TestTheJurisdictionGateIsVerified:
+    """`render()` succeeding is not the same question as "is an invoice ever
+    raised". `invoices_for()` declines without a VAT note while `render()`,
+    handed a built invoice, draws one happily — so a check that only renders
+    reports a green deployment that silently issues nothing. That is the exact
+    failure this script exists for, and the reason it refuses to count a skip
+    as a pass.
+    """
+
+    def _report(self, monkeypatch, jurisdiction, note):
+        monkeypatch.setattr(sales_invoice, "JURISDICTION", jurisdiction, raising=False)
+        monkeypatch.setattr(sales_invoice, "VAT_NOTE", note, raising=False)
+        report = smoke_test.Report()
+        ctx = {"prefix": "example-prefix", "region": "us-east-1"}
+        smoke_test.check_invoice_rendering(ctx, report)
+        return [r for r in report.results if r[1] == "invoice rendering"]
+
+    def test_an_unset_jurisdiction_fails_the_check(self, monkeypatch):
+        rows = self._report(monkeypatch, "", "")
+        assert rows and rows[0][0] == smoke_test.FAIL
+        assert "neither invoice.jurisdiction nor invoice.vat_note" in rows[0][2]
+
+    def test_an_unshipped_jurisdiction_says_which_one(self, monkeypatch):
+        rows = self._report(monkeypatch, "DE", "")
+        assert rows and rows[0][0] == smoke_test.FAIL
+        assert "'DE'" in rows[0][2]
+
+    def test_a_configured_jurisdiction_passes(self, monkeypatch):
+        rows = self._report(monkeypatch, "EE", "VAT 0%. Outside the scope.")
+        assert rows and rows[0][0] == smoke_test.PASS

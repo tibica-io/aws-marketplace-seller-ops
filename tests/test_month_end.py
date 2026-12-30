@@ -462,7 +462,7 @@ class TestPack:
         with neither is not.
         """
         sale_entries = month_end.sales([sale_row("EUMPIN-1", "09", 400.0)])
-        payload, missing = month_end.build_pack(
+        payload, missing, _skipped = month_end.build_pack(
             "2026-08", sale_entries, month_end.fees(august_summaries), lambda invoice: None
         )
         names = zipfile.ZipFile(io.BytesIO(payload)).namelist()
@@ -478,7 +478,7 @@ class TestPack:
 
     def test_documents_are_filed_by_side(self, august_summaries):
         sale_entries = month_end.sales([sale_row("EUMPIN-1", "09", 400.0)])
-        payload, missing = month_end.build_pack(
+        payload, missing, _skipped = month_end.build_pack(
             "2026-08", sale_entries, month_end.fees(august_summaries), lambda invoice: b"%PDF-1.4"
         )
         names = zipfile.ZipFile(io.BytesIO(payload)).namelist()
@@ -497,7 +497,7 @@ class TestPack:
         """
         asked = []
         sale_entries = month_end.sales([sale_row("EUMPIN-1", "09", 400.0)])
-        payload, missing = month_end.build_pack(
+        payload, missing, _skipped = month_end.build_pack(
             "2026-08",
             sale_entries,
             month_end.fees(august_summaries),
@@ -786,7 +786,7 @@ class TestOurInvoicesToAws:
         raised = month_end.self_invoices(self.payout(), "2026-08")
         assert len(raised) == 1
 
-        payload, missing = month_end.build_pack(
+        payload, missing, _skipped = month_end.build_pack(
             "2026-08", [], [], lambda invoice: None, raised
         )
         names = zipfile.ZipFile(io.BytesIO(payload)).namelist()
@@ -829,7 +829,7 @@ class TestOurInvoicesToAws:
             raise RuntimeError("no font")
 
         monkeypatch.setattr(month_end.sales_invoice, "render", explode)
-        payload, missing = month_end.build_pack(
+        payload, missing, _skipped = month_end.build_pack(
             "2026-08", [], [], lambda invoice: None, raised
         )
         names = zipfile.ZipFile(io.BytesIO(payload)).namelist()
@@ -851,7 +851,7 @@ class TestOurInvoicesToAws:
             raise RuntimeError("no font")
 
         monkeypatch.setattr(month_end.fee_invoice, "render", explode)
-        _, missing = month_end.build_pack(
+        _, missing, _skipped = month_end.build_pack(
             "2026-08", [], fee_entries, lambda invoice: b"%PDF-1.4"
         )
         assert missing == ["IINEE26-0000"]
@@ -928,7 +928,7 @@ class TestPackCap:
             for n in range(3)
         ]
         monkeypatch.setattr(month_end.sales_invoice, "render", lambda invoice: b"%PDF-1.4")
-        payload, _ = month_end.build_pack(
+        payload, _, _skipped = month_end.build_pack(
             "2026-08", [], fee_entries, lambda invoice: b"%PDF-1.4", raised
         )
         pdfs = [n for n in zipfile.ZipFile(io.BytesIO(payload)).namelist() if n.endswith(".pdf")]
@@ -938,3 +938,38 @@ class TestPackCap:
         # The budget was spent before the restatements, and they are the third
         # claim on it rather than a fourth exemption from it.
         assert sum(1 for n in pdfs if n.startswith("fees-as-purchase-invoices/")) == 0
+
+
+class TestASkippedRestatementIsNotAMissingDocument:
+    """`missing` means AWS would not serve a document and the card blames the
+    1 June 2025 retention cutoff. A restatement this code declined to draw is
+    our own decision, and AWS's invoice for the same charge is in the pack —
+    so reporting it under that sentence sends the reader after a retention
+    problem that does not exist, and lists the id twice when the fetch for it
+    failed as well.
+    """
+
+    FEES = [
+        {"invoice": "EUINEE26-00000", "date": "2026-08-01", "entity": "AWS EMEA SARL",
+         "eu_vat": True, "currency": "USD", "fee": "86.19", "vat": "17.28",
+         "total": "103.47", "filing_currency": "EUR", "filing_total": "89.28",
+         "filing_vat": "17.28", "commercial": "", "agreement": "", "account": ""},
+    ]
+
+    def test_a_skipped_restatement_is_reported_separately(self, monkeypatch):
+        monkeypatch.setitem(month_end.fee_invoice.SUPPLIERS, "AWS_EUROPE", [])
+        monkeypatch.setitem(month_end.fee_invoice.NOTES, "AWS_EUROPE", "")
+        _, missing, skipped = month_end.build_pack(
+            "2026-08", [], self.FEES, lambda invoice_id: None
+        )
+        assert skipped == ["EUINEE26-00000"]
+        assert missing.count("EUINEE26-00000") <= 1
+
+    def test_the_card_does_not_blame_retention_for_it(self):
+        _, blocks = month_end.card(
+            "2026-08", [], self.FEES, month_end.totals([], self.FEES, []),
+            [], (), (), ["EUINEE26-00000"],
+        )
+        text = str(blocks)
+        assert "No purchase-invoice restatement for 1" in text
+        assert "1 June 2025" not in text

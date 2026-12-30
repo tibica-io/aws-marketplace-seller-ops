@@ -1681,7 +1681,7 @@ owns retained resources.
 
 ## Testing
 
-`pytest` — 645 tests, offline, about ten seconds. `pip install -r requirements-dev.txt` first; the
+`pytest` — 650 tests, offline, about ten seconds. `pip install -r requirements-dev.txt` first; the
 system `python3` is 3.9 without boto3, so use a venv on 3.13 to match the runtime.
 
 ### Verifying a live deployment
