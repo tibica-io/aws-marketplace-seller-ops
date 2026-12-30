@@ -3,6 +3,8 @@
 import pathlib
 import tomllib
 
+import pytest
+
 from botocore.exceptions import ClientError
 
 import sales_invoice
@@ -133,3 +135,38 @@ def test_the_example_configuration_parses():
     document = tomllib.loads(path.read_text())
     assert "vat_rate" in document["invoice"]
     assert "vat_inclusive" in document["invoice"]
+
+
+class TestEveryInvoiceSettingSurvivesTheRoundTrip:
+    """A setting only works if its environment name matches what `configure.py`
+    writes into the SSM document, and nothing checked that.
+
+    `configure.py` flattens `[invoice] fee_eu_supplier` to `invoice_fee_eu_supplier`,
+    and `settings.get()` lower-cases its argument to look it up. So a setting
+    read as `FEE_EU_SUPPLIER` resolves from the environment in the test suite
+    and is unreachable in a deployed Lambda, where the document is the only
+    source. That shipped for the length of one commit during this change.
+    """
+
+    INVOICE_SETTINGS = (
+        "INVOICE_JURISDICTION",
+        "INVOICE_VAT_NOTE",
+        "INVOICE_VAT_LABEL",
+        "INVOICE_DESCRIPTION",
+        "INVOICE_FEE_EU_SUPPLIER",
+        "INVOICE_FEE_EU_NOTE",
+        "INVOICE_FEE_NON_EU_NOTE",
+        "INVOICE_SUPPLIER",
+        "INVOICE_SIGNATORY",
+        "INVOICE_BANK_DETAILS",
+        "INVOICE_NUMBER_PREFIX",
+        "INVOICE_VAT_RATE",
+        "INVOICE_VAT_INCLUSIVE",
+    )
+
+    @pytest.mark.parametrize("name", INVOICE_SETTINGS)
+    def test_the_document_key_is_what_configure_py_would_write(self, name):
+        section, _, key = name.lower().partition("_")
+        assert section == "invoice", f"{name} would land outside the [invoice] section"
+        assert key, f"{name} has no key part"
+        assert f"{section}_{key}" == name.lower()

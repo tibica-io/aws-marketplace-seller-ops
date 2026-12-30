@@ -45,8 +45,8 @@ overrides any single value, which keeps the tests offline.
 | HubSpot record link | `hubspot.company_url_prefix` | `HUBSPOT_COMPANY_URL_PREFIX` |
 | Domains never made a company | `hubspot.skip_domains` | `HUBSPOT_SKIP_DOMAINS` |
 | **VAT jurisdiction** — picks every legal note; unset raises no invoices | `invoice.jurisdiction` | `INVOICE_JURISDICTION` |
-| Legal notes, for a jurisdiction not shipped | `invoice.vat_note`, `invoice.fee_eu_note`, `invoice.fee_non_eu_note` | `INVOICE_VAT_NOTE`, `FEE_EU_NOTE`, `FEE_NON_EU_NOTE` |
-| AWS's EU establishment that bills you | `invoice.fee_eu_supplier` | `FEE_EU_SUPPLIER` (pipe-separated) |
+| Legal notes, for a jurisdiction not shipped | `invoice.vat_note`, `invoice.fee_eu_note`, `invoice.fee_non_eu_note` | `INVOICE_VAT_NOTE`, `INVOICE_FEE_EU_NOTE`, `INVOICE_FEE_NON_EU_NOTE` |
+| AWS's EU establishment that bills you | `invoice.fee_eu_supplier` | `INVOICE_FEE_EU_SUPPLIER` (pipe-separated) |
 | Invoice issuer / bank block | `invoice.supplier`, `invoice.bank_details` | `INVOICE_SUPPLIER`, `INVOICE_BANK_DETAILS` (pipe-separated) |
 | Who signs the invoice | `invoice.signatory` | `INVOICE_SIGNATORY` |
 | What you supplied, as the invoice line | `invoice.description` | `INVOICE_DESCRIPTION` |

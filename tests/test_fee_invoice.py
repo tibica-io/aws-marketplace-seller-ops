@@ -169,10 +169,10 @@ class TestJurisdictionIsConfiguration:
     def test_a_german_seller_who_configures_their_own_block_gets_it(self, monkeypatch):
         monkeypatch.setenv("INVOICE_JURISDICTION", "DE")
         monkeypatch.setenv(
-            "FEE_EU_SUPPLIER",
+            "INVOICE_FEE_EU_SUPPLIER",
             "Amazon Web Services EMEA SARL|Munich, Germany|VAT number: DE000000000",
         )
-        monkeypatch.setenv("FEE_EU_NOTE", "German VAT, deductible as input tax.")
+        monkeypatch.setenv("INVOICE_FEE_EU_NOTE", "German VAT, deductible as input tax.")
         importlib.reload(sales_invoice)
         reloaded = importlib.reload(fee_invoice)
         try:

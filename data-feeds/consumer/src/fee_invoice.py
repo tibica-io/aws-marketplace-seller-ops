@@ -55,7 +55,7 @@ EU_SUPPLIERS = {
 
 SUPPLIERS = {
     "AWS_EUROPE": (
-        settings.lines("FEE_EU_SUPPLIER")
+        settings.lines("INVOICE_FEE_EU_SUPPLIER")
         or EU_SUPPLIERS.get(sales_invoice.JURISDICTION, [])
     ),
     "AWS_INC": [
@@ -83,11 +83,11 @@ NON_EU_NOTES = {
 
 NOTES = {
     "AWS_EUROPE": (
-        settings.get("FEE_EU_NOTE")
+        settings.get("INVOICE_FEE_EU_NOTE")
         or EU_NOTES.get(sales_invoice.JURISDICTION, "")
     ),
     "AWS_INC": (
-        settings.get("FEE_NON_EU_NOTE")
+        settings.get("INVOICE_FEE_NON_EU_NOTE")
         or NON_EU_NOTES.get(sales_invoice.JURISDICTION, "")
     ),
 }
