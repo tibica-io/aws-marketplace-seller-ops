@@ -85,12 +85,23 @@ import formatting
 import invoices
 import lookups
 import sales_invoice
+import settings
 from announce import SLACK_VAT_MENTION, post, upload
 
-# Estonian VAT is reclaimable; everything from the US entity is reverse charge.
+# EU VAT is reclaimable; everything from the US entity is reverse charge.
 # Matched on the invoicing entity rather than an invoice id prefix, because the
 # prefix is a numbering scheme and the entity is the tax fact.
+#
+# **This prefix matches AWS EMEA SARL in every member state, not just Estonia.**
+# The flag it sets used to be called `estonian_vat`, which read as a statement
+# about *which* country's VAT had been charged and was only ever true for one
+# operator. It says what it means now: an EU establishment billed this, and the
+# rate is that establishment's, which for a German seller is 19% German VAT.
 EU_ENTITY_PREFIX = "Amazon Web Services EMEA"
+
+# What to call the reclaimable tax in a heading. "EU VAT" is right everywhere
+# and precise nowhere, so a seller who wants their own country named sets it.
+VAT_LABEL = settings.get("INVOICE_VAT_LABEL") or "EU VAT"
 
 SELLER_REVENUE = ("SELLER_REV_SHARE", "SELLER_REV_SHARE_REFUND")
 
@@ -370,7 +381,7 @@ def fees(summaries, context=None):
                 "invoice": summary.get("InvoiceId") or "",
                 "date": issued_date(summary),
                 "entity": entity,
-                "estonian_vat": entity.startswith(EU_ENTITY_PREFIX),
+                "eu_vat": entity.startswith(EU_ENTITY_PREFIX),
                 "currency": base.get("CurrencyCode") or "",
                 "fee": base.get("TotalAmountBeforeTax") or "0.00",
                 "vat": (breakdown.get("Taxes") or {}).get("TotalAmount") or "0.00",
@@ -556,7 +567,7 @@ def totals(sale_entries, fee_entries, self_entries=()):
         fees_gross[entry["currency"]] = (
             fees_gross.get(entry["currency"], 0) + _to_float(entry["total"])
         )
-        if entry["estonian_vat"]:
+        if entry["eu_vat"]:
             currency = entry["filing_currency"]
             reclaimable[currency] = reclaimable.get(currency, 0) + _to_float(entry["filing_vat"])
         else:
@@ -597,7 +608,7 @@ def fee_lines(entries):
     for entry in entries[:MAX_LISTED_FEES]:
         amount = formatting.money(entry["total"], entry["currency"])
         parts = [f"`{entry['invoice']}`", formatting.day(entry["date"]), amount]
-        if entry["estonian_vat"] and _to_float(entry["filing_vat"]):
+        if entry["eu_vat"] and _to_float(entry["filing_vat"]):
             vat = formatting.money(entry["filing_vat"], entry["filing_currency"])
             parts.append(f"{vat} VAT")
         parts.append(customer_of(entry))
@@ -614,17 +625,17 @@ def fee_breakdown(entries):
 
     Entity, not invoice id prefix: the prefix is a numbering scheme and the
     entity is the tax fact. Both headings are emitted even when a list is empty,
-    because "no Estonian invoices this month" is itself worth reading — the
+    because "no EU invoices this month" is itself worth reading — the
     alternative is a reader wondering whether the section was dropped.
     """
-    estonian = [entry for entry in entries if entry["estonian_vat"]]
-    reverse = [entry for entry in entries if not entry["estonian_vat"]]
+    eu_billed = [entry for entry in entries if entry["eu_vat"]]
+    reverse = [entry for entry in entries if not entry["eu_vat"]]
 
     sections = []
     for title, group, note in (
         (
-            f"🇪🇪 Charged via AWS EMEA SARL — {len(estonian)} invoice(s), Estonian VAT applies",
-            estonian,
+            f"🇪🇺 Charged via AWS EMEA SARL — {len(eu_billed)} invoice(s), {VAT_LABEL} applies",
+            eu_billed,
             "Deductible input VAT. Claim the VAT figure shown, which is in the filing currency.",
         ),
         (
@@ -657,7 +668,7 @@ def sales_csv(entries, raised=()):
             "Currency",
             "Net revenue to us",
             "VAT charged to the buyer by AWS",
-            "Estonian VAT on this supply",
+            f"{VAT_LABEL} on this supply",
             "Agreement",
             "Offer",
             # No PDF column. AWS addresses this document to the buyer and will
@@ -717,8 +728,8 @@ def fees_csv(entries):
                 entry["filing_currency"],
                 entry["filing_total"],
                 entry["filing_vat"],
-                "Estonian VAT - deductible input VAT"
-                if entry["estonian_vat"]
+                f"{VAT_LABEL} - deductible input VAT"
+                if entry["eu_vat"]
                 else "No VAT - non-EU supplier, reverse charge",
                 entry["agreement"],
                 # Stripped of the code span the Slack line wants; a CSV cell
@@ -792,6 +803,16 @@ def build_pack(period, sale_entries, fee_entries, fetch_pdf, self_entries=()):
         # is ever revisited, that is the thing to change.
         room = max(room - len(list(self_entries)[:room]), 0)
         for entry in fee_entries[:room]:
+            if not fee_invoice.renderable(entry):
+                # No establishment block for this jurisdiction, so there is
+                # nobody to name as the supplier. AWS's own invoice is already
+                # in `fees/`; see `fee_invoice.renderable`.
+                print(
+                    f"{entry['invoice']}: no fee-invoice issuer configured for "
+                    "this jurisdiction, so no purchase-invoice restatement"
+                )
+                missing.append(entry["invoice"])
+                continue
             try:
                 archive.writestr(
                     f"fees-as-purchase-invoices/{fee_invoice.filename(entry)}",
@@ -819,7 +840,7 @@ def card(period, sale_entries, fee_entries, figures, missing, unbilled=(), self_
         # that disagreed with its own schedule by exactly the VAT.
         f"*AWS listing fees:* {_money_list(figures['fees_gross'])}  "
         f"_({len(fee_entries)} invoices, {_money_list(figures['fees'])} before VAT)_",
-        f"*Estonian VAT to reclaim:* {_money_list(figures['reclaimable'])}",
+        f"*{VAT_LABEL} to reclaim:* {_money_list(figures['reclaimable'])}",
         f"*Reverse-charge fees, no VAT:* {_money_list(figures['reverse_charge'])}",
     ]
     if sales_invoice.SUPPLIER:
@@ -844,7 +865,7 @@ def card(period, sale_entries, fee_entries, figures, missing, unbilled=(), self_
         formatting.section(
             "_Reclaim the *filing* VAT column, not the billing one — AWS bills the fee "
             "in USD and assesses the VAT in EUR, and the two are different numbers. "
-            "Sales carry no Estonian VAT: AWS charges the buyer in its own name under "
+            f"Sales carry no {VAT_LABEL}: AWS charges the buyer in its own name under "
             "Article 9a of Regulation 282/2011._"
         )
     )

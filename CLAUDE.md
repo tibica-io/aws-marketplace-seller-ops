@@ -1346,6 +1346,34 @@ setting is gone and so is the Luxembourg block. See "one customer" above for wha
 | What AWS withheld | line items above the total | the settlement block, named as AWS's own charge |
 | VAT base at a non-zero rate | the net | the **gross**, which is what is invoiced |
 
+> [!IMPORTANT]
+> **Every legal note on these documents is configuration, keyed by
+> `invoice.jurisdiction`, and there is no default.** They were module constants
+> naming Estonia until 2026-12-30 — correct for this operator and silently wrong
+> for anyone else who deployed the repository, which is a thing that can happen
+> now that it is public. Three were load-bearing: `sales_invoice.VAT_NOTE`
+> ("outside the scope of Estonian VAT", printed under a German VAT number for a
+> German seller), and `fee_invoice`'s EU supplier block and note, which named
+> AWS's *Estonian* branch and `EE102528066` as the supplier of whatever member
+> state's VAT AWS had actually charged — because `month_end.EU_ENTITY_PREFIX`
+> matches "Amazon Web Services EMEA" in all of them. On the fee restatement the
+> figures stayed right and only the identity was wrong, which is the shape of
+> error nobody re-checks, on the one document in the pack that exists to be
+> posted to the books as the input-VAT voucher.
+>
+> Unset jurisdiction raises no sales invoices and renders no fee restatements,
+> logging why. That is the same gate `INVOICE_SUPPLIER` has always stood behind
+> and the same reasoning: declining is recoverable, a confidently wrong legal
+> assertion is not. `EE` is the only regime shipped with notes; anything else
+> sets `invoice.vat_note`, `invoice.fee_eu_note`, `invoice.fee_non_eu_note` and
+> `invoice.fee_eu_supplier` itself. The flag `month_end` sets is now `eu_vat`
+> rather than `estonian_vat`, because it never meant Estonia.
+>
+> `tests/test_fee_invoice.py::test_a_german_seller_never_sees_the_estonian_establishment`
+> drives this through the environment and a module reload rather than by
+> patching the lookup table — patching it passes against the bug, since the old
+> code read the same dict.
+
 **Both VAT settings still default to off.** A zero rate renders the same figures either way.
 The ruling is the accountant's, and `invoice.vat_inclusive` is the one to set with it — charged
 on top, a 1,200.00 sale invoices 1,488.00 against 1,155.36 received, and the settlement block
@@ -1653,7 +1681,7 @@ owns retained resources.
 
 ## Testing
 
-`pytest` — 622 tests, offline, about ten seconds. `pip install -r requirements-dev.txt` first; the
+`pytest` — 632 tests, offline, about ten seconds. `pip install -r requirements-dev.txt` first; the
 system `python3` is 3.9 without boto3, so use a venv on 3.13 to match the runtime.
 
 ### Verifying a live deployment

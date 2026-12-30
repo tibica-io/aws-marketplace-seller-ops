@@ -10,6 +10,8 @@ numbers are the accountant's own worked example — 1200.00 gross, 36.00 fee,
 whole feature has to reproduce.
 """
 
+import importlib
+
 import pdf
 import pytest
 import sales_invoice
@@ -422,7 +424,7 @@ class TestRenderedDocument:
         reads as our own tax subtracted and not charged, and was read that way:
         it is AWS's VAT on AWS's fee, which reaches us as deductible input tax."""
         document = sales_invoice.render(one())
-        assert b"AWS's Estonian VAT on that fee" in document
+        assert b"AWS's VAT on that fee" in document
 
     def test_the_sale_invoice_is_marked_as_a_document_aws_holds(self):
         """`GetInvoicePDF` refuses every `EUMPIN*`: it is addressed to the buyer,
@@ -566,3 +568,55 @@ class TestVatNoteFollowsTheRate:
 
 def vat_note_for(broker, rate):
     return sales_invoice.vat_note(broker, rate)
+
+
+class TestTheVatNoteIsTheSellersLaw:
+    """A VAT note is a legal assertion about where the seller is registered, so
+    it is configuration and the module declines without it.
+
+    It was a literal naming Estonia for a year: right for the operator who wrote
+    it, and silently wrong for anyone else who deployed this — a German seller's
+    invoice declaring itself outside the scope of *Estonian* VAT under a German
+    VAT number. Nothing failed and nothing logged. Declining to issue is the
+    recoverable failure; a confidently wrong legal assertion is not.
+    """
+
+    def test_an_unconfigured_jurisdiction_raises_no_invoices(self, monkeypatch):
+        monkeypatch.delenv("INVOICE_JURISDICTION", raising=False)
+        monkeypatch.delenv("INVOICE_VAT_NOTE", raising=False)
+        reloaded = importlib.reload(sales_invoice)
+        try:
+            assert reloaded.VAT_NOTE == ""
+            assert reloaded.invoices_for(rows()) == []
+        finally:
+            monkeypatch.undo()
+            importlib.reload(sales_invoice)
+
+    def test_an_unknown_jurisdiction_raises_no_invoices(self, monkeypatch):
+        """`DE` ships no note, so a German seller gets silence and a log line
+        rather than Estonia's."""
+        monkeypatch.setenv("INVOICE_JURISDICTION", "DE")
+        monkeypatch.delenv("INVOICE_VAT_NOTE", raising=False)
+        reloaded = importlib.reload(sales_invoice)
+        try:
+            assert reloaded.invoices_for(rows()) == []
+        finally:
+            monkeypatch.undo()
+            importlib.reload(sales_invoice)
+
+    def test_a_note_of_your_own_is_enough_without_a_shipped_jurisdiction(self, monkeypatch):
+        monkeypatch.setenv("INVOICE_JURISDICTION", "DE")
+        monkeypatch.setenv("INVOICE_VAT_NOTE", "Reverse charge under section 13b UStG.")
+        reloaded = importlib.reload(sales_invoice)
+        try:
+            built = reloaded.invoices_for(rows())
+            assert len(built) == 1
+            document = reloaded.render(built[0])
+            assert b"13b UStG" in document
+            assert b"Estonian" not in document
+        finally:
+            monkeypatch.undo()
+            importlib.reload(sales_invoice)
+
+    def test_the_shipped_estonian_note_still_reaches_the_document(self):
+        assert b"outside the scope of Estonian VAT" in sales_invoice.render(one())

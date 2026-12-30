@@ -29,34 +29,66 @@ handed and labels the billing amount underneath when the two differ.
 
 import pdf
 import sales_invoice
+import settings
 
 DESCRIPTION = "AWS Marketplace listing fee service"
 
-# The issuer, by the entity that actually billed. The Estonian branch is the one
-# that charges Estonian VAT, and its registration is what makes that VAT
-# deductible, so it is named in full here — unlike on our invoices *to* AWS,
-# where the SARL is the customer and the branch is not party to the supply.
-SUPPLIERS = {
-    "AWS_EUROPE": [
+# **AWS EMEA SARL bills from the member state the seller is in, not from
+# Estonia.** `month_end.EU_ENTITY_PREFIX` matches "Amazon Web Services EMEA" in
+# every one of them, so keying this block on that flag alone produced, for a
+# German seller, a purchase invoice naming AWS's *Estonian* branch and Estonian
+# VAT number as the supplier of a 19%-German-VAT supply. The figures were right
+# and only the identity was wrong, which is the shape of error nobody re-checks
+# — and this document exists to be posted to the books as the input-VAT voucher.
+#
+# So the EU establishment is configuration, keyed by the seller's jurisdiction.
+# `AWS_INC` is not: Amazon Web Services, Inc. bills from Seattle whoever you are,
+# and that address is on the face of every invoice it issues.
+EU_SUPPLIERS = {
+    "EE": [
         "Amazon Web Services EMEA SARL Eesti filiaal",
         "Sõpruse pst 145, Kristiine linnaosa, Tallinn, Harju maakond 13425, Estonia",
         "Registry code: 16527376",
         "VAT number: EE102528066",
     ],
+}
+
+SUPPLIERS = {
+    "AWS_EUROPE": (
+        settings.lines("FEE_EU_SUPPLIER")
+        or EU_SUPPLIERS.get(sales_invoice.JURISDICTION, [])
+    ),
     "AWS_INC": [
         "Amazon Web Services, Inc.",
         "410 Terry Avenue North, Seattle, WA 98109-5210, USA",
     ],
 }
 
-NOTES = {
-    "AWS_EUROPE": (
+# The deductibility note is tax law too, and the reverse charge on the `AWS_INC`
+# side is an EU mechanism — a US seller buying from a US supplier accounts for
+# nothing of the kind. Both are therefore the seller's to state.
+EU_NOTES = {
+    "EE": (
         "Estonian VAT charged by the Estonian establishment of Amazon Web Services "
         "EMEA SARL, VAT no. EE102528066. Deductible as input tax."
     ),
-    "AWS_INC": (
+}
+
+NON_EU_NOTES = {
+    "EE": (
         "No VAT charged: the supplier is established outside the European Union. "
         "Account for this fee under the reverse charge."
+    ),
+}
+
+NOTES = {
+    "AWS_EUROPE": (
+        settings.get("FEE_EU_NOTE")
+        or EU_NOTES.get(sales_invoice.JURISDICTION, "")
+    ),
+    "AWS_INC": (
+        settings.get("FEE_NON_EU_NOTE")
+        or NON_EU_NOTES.get(sales_invoice.JURISDICTION, "")
     ),
 }
 
@@ -64,11 +96,24 @@ NOTES = {
 def entity_key(entry):
     """`AWS_EUROPE` or `AWS_INC`, from the invoicing entity on the summary.
 
-    `month_end.fees()` has already decided which entity charged Estonian VAT, and
-    that flag is the same split. Reading it rather than re-parsing the entity
-    name keeps one answer in one place.
+    `month_end.fees()` has already decided which entity charged EU VAT, and that
+    flag is the same split. Reading it rather than re-parsing the entity name
+    keeps one answer in one place.
     """
-    return "AWS_EUROPE" if entry.get("estonian_vat") else "AWS_INC"
+    return "AWS_EUROPE" if entry.get("eu_vat") else "AWS_INC"
+
+
+def renderable(entry):
+    """Whether this fee's restatement can be issued at all.
+
+    An entry whose jurisdiction supplies no establishment block or no note is
+    skipped rather than printed with somebody else's. The pack still carries
+    AWS's own invoice for the charge under `fees/`, which is the document a tax
+    authority wants; what is lost is the posting copy, and losing it is
+    recoverable in a way that filing a misattributed one is not.
+    """
+    key = entity_key(entry)
+    return bool(SUPPLIERS[key] and NOTES[key])
 
 
 def amounts(entry):

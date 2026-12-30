@@ -256,8 +256,8 @@ class TestFeeDocuments:
 
     def test_the_entity_decides_the_treatment_not_the_invoice_id(self, august_summaries):
         entries = month_end.fees(august_summaries)
-        assert entries[0]["estonian_vat"] is True
-        assert entries[1]["estonian_vat"] is False
+        assert entries[0]["eu_vat"] is True
+        assert entries[1]["eu_vat"] is False
 
     def test_the_issue_date_is_read_in_utc_not_the_local_timezone(self):
         """botocore returns `IssuedDate` in `tzlocal()` — the timezone of whoever
@@ -432,7 +432,7 @@ class TestFeeBreakdown:
 
 
 class TestTotals:
-    def test_only_estonian_vat_is_reclaimable_and_it_is_in_the_filing_currency(
+    def test_only_eu_vat_is_reclaimable_and_it_is_in_the_filing_currency(
         self, august_summaries
     ):
         figures = month_end.totals([], month_end.fees(august_summaries))
@@ -537,7 +537,7 @@ class TestPack:
 
     def test_the_fee_schedule_labels_every_line_with_its_treatment(self, august_summaries):
         text = month_end.fees_csv(month_end.fees(august_summaries))
-        assert "Estonian VAT - deductible input VAT" in text
+        assert "EU VAT - deductible input VAT" in text
         assert "No VAT - non-EU supplier, reverse charge" in text
 
     def test_the_fee_schedule_names_the_buyer_without_slack_markup(
@@ -561,7 +561,7 @@ class TestPack:
         assert "agmt-00000000000000002" in text
         assert "`" not in text
 
-    def test_the_sales_schedule_states_that_we_charge_no_estonian_vat(self):
+    def test_the_sales_schedule_states_that_we_charge_no_eu_vat(self):
         text = month_end.sales_csv(month_end.sales([sale_row("EUMPIN-1", "09", 400.0)]))
         assert "Art 9a / Art 28" in text
 
@@ -841,7 +841,7 @@ class TestOurInvoicesToAws:
         document, so a failure is a bug rather than an absent upstream file, and
         a pack that drops one silently looks complete."""
         fee_entries = [
-            {"invoice": "IINEE26-0000", "date": "2026-08-01", "entity": "", "estonian_vat": False,
+            {"invoice": "IINEE26-0000", "date": "2026-08-01", "entity": "", "eu_vat": False,
              "currency": "USD", "fee": "1.00", "vat": "0.00", "total": "1.00",
              "filing_currency": "USD", "filing_total": "1.00", "filing_vat": "0.00",
              "commercial": "", "agreement": "", "account": ""}
@@ -913,7 +913,7 @@ class TestPackCap:
         """
         monkeypatch.setattr(month_end, "MAX_PACK_INVOICES", 4)
         fee_entries = [
-            {"invoice": f"IINEE26-{n}", "date": "2026-08-01", "entity": "", "estonian_vat": False,
+            {"invoice": f"IINEE26-{n}", "date": "2026-08-01", "entity": "", "eu_vat": False,
              "currency": "USD", "fee": "1.00", "vat": "0.00", "total": "1.00",
              "filing_currency": "USD", "filing_total": "1.00", "filing_vat": "0.00",
              "commercial": "", "agreement": "", "account": ""}

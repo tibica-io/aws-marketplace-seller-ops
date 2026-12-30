@@ -48,6 +48,11 @@ os.environ.setdefault("EVENT_CARD_TABLE", "test-event-cards")
 os.environ.setdefault("CHANGE_SET_TABLE", "test-change-sets")
 os.environ.setdefault("INVOICE_SUPPLIER", "Seller OÜ (00000000)|Street 1, Tallinn 10111, Estonia|VAT number: EE000000000")
 os.environ.setdefault("INVOICE_SIGNATORY", "A. Seller")
+# The suite's seller is Estonian, like the operator who wrote these modules, so
+# the shipped `EE` notes are the ones exercised. Unset, every invoice declines —
+# which is the point of the gate and is covered by its own test rather than by
+# making the whole suite render nothing.
+os.environ.setdefault("INVOICE_JURISDICTION", "EE")
 
 
 # --- The two `handler` modules ---------------------------------------------

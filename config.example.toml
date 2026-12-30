@@ -39,6 +39,36 @@ company_url_prefix = ""
 skip_domains = ["example.com", "amazon.com"]
 
 [invoice]
+# **Where you are registered for VAT, as an ISO country code.** This picks the
+# legal notes printed on the invoices and on the fee restatements, and there is
+# no default: an invoice has to say why it charges the VAT it charges, and that
+# is the law where you are, not something this code can assume. Unset raises no
+# invoices at all, which is the deliberate failure — a declined invoice is
+# recoverable and a confidently wrong one is not.
+#
+# "EE" is the only regime shipped with notes written for it. For anywhere else,
+# leave this unset and write the four strings below yourself, from your own
+# accountant's wording.
+jurisdiction = "EE"
+# Overrides the jurisdiction's built-in notes. Set all four for a regime this
+# repository does not ship, or to use your accountant's exact words.
+#
+# vat_note       — why your invoice to AWS charges the VAT it charges
+# fee_eu_note    — the deductibility of VAT on an AWS EMEA SARL listing fee
+# fee_non_eu_note— how an AWS Inc. listing fee is accounted for
+# fee_eu_supplier— AWS's EU establishment that bills you: name, address,
+#                  registry code and VAT number, as printed on its invoice.
+#                  AWS EMEA SARL bills from *your* member state, so the shipped
+#                  Estonian block is wrong for every other EU country.
+vat_note = ""
+fee_eu_note = ""
+fee_non_eu_note = ""
+fee_eu_supplier = []
+# What to call the reclaimable tax in the month-end headings. Empty says "EU VAT".
+vat_label = ""
+# What you supplied, printed as the invoice line. Empty says "Services supplied
+# through AWS Marketplace", which is true of any seller and specific to none.
+description = ""
 # The issuer printed on the invoices raised to AWS for each payout. Empty raises
 # no invoices at all.
 supplier = [
@@ -51,10 +81,10 @@ supplier = [
 signatory = ""
 # Optional payment block at the head of each invoice.
 bank_details = []
-# VAT on the supply to AWS. Zero leaves the invoice outside the scope of
-# Estonian VAT, on the ground that the customer is outside the EU, which is
-# where every environment starts: whether your supply to AWS is taxable where
-# you are is a determination for your accountant. A fraction: 0.24 is 24%.
+# VAT on the supply to AWS. Zero prints the zero-rating note your jurisdiction
+# supplies above, which is where every environment starts: whether your supply
+# to AWS is taxable where you are is a determination for your accountant.
+# A fraction: 0.24 is 24%.
 vat_rate = 0
 # Where a non-zero rate sits. True means the rate is already inside the payout,
 # so a 1,155.36 payout invoices 931.74 plus 223.62 of VAT and the total stays
