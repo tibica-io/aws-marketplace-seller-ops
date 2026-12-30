@@ -1,5 +1,17 @@
 version = 0.1
 
+# Break-glass only: GitHub Actions owns production and passes all of this
+# explicitly. See CLAUDE.md, "Break-glass: deploying by hand".
+#
+# `profile` is one operator's. Change it or delete the line -- `sam deploy`
+# reads this file even when every value is on the command line, so a profile
+# that does not exist fails the deploy against an assumed role, which is why
+# the workflow writes an empty config file and passes --config-file.
+#
+# The parameter_overrides exist because the templates no longer carry defaults
+# naming one operator's bucket and table. A hand deploy without them now fails
+# at CloudFormation rather than quietly pointing production at somebody else's
+# account.
 [default.deploy.parameters]
 stack_name = "perfsys-aws-seller-marketplace"
 region = "us-east-1"
@@ -7,3 +19,8 @@ profile = "perfsys"
 capabilities = "CAPABILITY_IAM"
 resolve_s3 = true
 confirm_changeset = true
+parameter_overrides = [
+  "ProjectPrefix=perfsys-aws-seller-marketplace",
+  "DataFeedsBucket=perfsys-aws-seller-marketplace-commerce-analytics-customer-data",
+  "DataFeedsKmsKeyArnParameter=/perfsys-aws-seller-marketplace/data-feeds/kms-key-arn",
+]

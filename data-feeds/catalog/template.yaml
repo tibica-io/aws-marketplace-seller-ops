@@ -9,12 +9,16 @@ Description: >
 Parameters:
   ProjectPrefix:
     Type: String
-    Default: perfsys-aws-seller-marketplace
     Description: A prefix used to name all resources for easy identification.
 
   DataFeedsBucketName:
     Type: String
-    Default: perfsys-aws-seller-marketplace-commerce-analytics-customer-data
+    # **No default.** It named one operator's bucket until 2026-12-30, and the
+    # workflow never overrode it, so a second adopter deployed four green stacks
+    # whose Lambdas read a bucket in somebody else's account. Nothing failed:
+    # lookups are built to degrade to raw ids, so the cards posted and simply
+    # never resolved a name. A required parameter is a loud failure; a wrong
+    # default is a silent one, and this one was invisible for days.
     Description: Name of the AWS Marketplace data feeds S3 bucket (managed by Stack 1).
 
   DataFeedsKmsKeyArnParameter:

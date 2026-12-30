@@ -12,16 +12,27 @@ Description: >
 
   Then set the repository variable AWS_DEPLOY_ROLE_ARN to the RoleArn output.
 
-  Deliberately a *new* role rather than the account's existing
-  GitHubActionsOIDCRole, which trusts `repo:tibica-io/*` on any ref and carries
-  AmazonS3FullAccess plus AWSLambda_FullAccess. Reusing it would let any branch
-  of any repository in the org deploy this account, and other repositories
-  already depend on it, so it must not be narrowed in place either.
+  Deliberately a dedicated role rather than an account-wide shared OIDC role.
+  A shared one is necessarily scoped more broadly than this stack needs — any
+  branch of any repository trusted by it could deploy here — and narrowing one
+  in place breaks whatever else depends on it. A role per repository, scoped to
+  named ARNs and to this repository's `main`, is the version of that with no
+  blast radius.
 
 Parameters:
   ProjectPrefix:
     Type: String
     Default: perfsys-aws-seller-marketplace
+
+  DataFeedsBucketName:
+    Type: String
+    Default: ''
+    Description: >
+      The Seller Data Feeds bucket this role may touch. Empty derives
+      "<ProjectPrefix>-commerce-analytics-customer-data", which is what AWS's
+      own stock template produces when it is named after the prefix — but the
+      name is free, so a bucket called anything else needs this set or the role
+      cannot reach it while the stack templates happily take it as a parameter.
 
   GitHubRepository:
     Type: String
@@ -34,6 +45,9 @@ Parameters:
       Prefix the Lambda execution roles are scoped to. Shorter than
       ProjectPrefix on purpose — see the ExecutionRoles statement.
 
+
+Conditions:
+  DeriveFeedBucketName: !Equals [!Ref DataFeedsBucketName, '']
 
 Resources:
 
@@ -131,7 +145,9 @@ Resources:
                   - s3:GetEncryptionConfiguration
                   - s3:PutLifecycleConfiguration
                   - s3:GetLifecycleConfiguration
-                Resource: !Sub 'arn:aws:s3:::${ProjectPrefix}-commerce-analytics-customer-data'
+                Resource: !Sub
+                    - 'arn:aws:s3:::${Bucket}'
+                    - Bucket: !If [DeriveFeedBucketName, !Sub '${ProjectPrefix}-commerce-analytics-customer-data', !Ref DataFeedsBucketName]
 
               - Sid: FeedBucketObjects
                 # Read-only: the schema repair script reads nothing from S3, but
@@ -141,8 +157,12 @@ Resources:
                   - s3:GetObject
                   - s3:ListBucket
                 Resource:
-                  - !Sub 'arn:aws:s3:::${ProjectPrefix}-commerce-analytics-customer-data'
-                  - !Sub 'arn:aws:s3:::${ProjectPrefix}-commerce-analytics-customer-data/*'
+                  - !Sub
+                    - 'arn:aws:s3:::${Bucket}'
+                    - Bucket: !If [DeriveFeedBucketName, !Sub '${ProjectPrefix}-commerce-analytics-customer-data', !Ref DataFeedsBucketName]
+                  - !Sub
+                    - 'arn:aws:s3:::${Bucket}/*'
+                    - Bucket: !If [DeriveFeedBucketName, !Sub '${ProjectPrefix}-commerce-analytics-customer-data', !Ref DataFeedsBucketName]
 
               - Sid: FeedKmsKey
                 Effect: Allow

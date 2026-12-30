@@ -1597,10 +1597,14 @@ failed deploy to find:
   itself and looks for a profile literally named `""`. `fix_table_schemas.py` detects
   `AWS_ACCESS_KEY_ID` instead.
 
-**The deploy role is new, deliberately.** The account's existing `GitHubActionsOIDCRole` trusts
-`repo:tibica-io/*` on *any* ref and carries `AmazonS3FullAccess` + `AWSLambda_FullAccess` — any
-branch of any repository in the org could deploy this account. Other repositories depend on it,
-so it must not be narrowed in place either. Note that a job declaring `environment:` gets an
+**The deploy role is dedicated, deliberately.** A shared account-wide OIDC role is necessarily
+scoped more broadly than this stack needs — any branch of any repository it trusts could deploy
+here — and narrowing one in place breaks whatever else depends on it. A role per repository,
+scoped to named ARNs and to this repository's `main`, is the version of that with no blast
+radius. (This paragraph used to inventory the account's shared role by name, trust pattern and
+attached managed policies. That was a fair engineering note while the repository was private and
+a published map the day it went public; the reasoning is the part worth keeping.) Note that a job
+declaring `environment:` gets an
 environment-scoped OIDC subject rather than a ref-scoped one, so the trust policy has to list
 both forms; only the ref condition stops a pull request branch assuming the role.
 
@@ -1612,7 +1616,8 @@ SAM cannot find the socket on its own.
 ```bash
 export DOCKER_HOST=unix:///Users/eorlovsky/.colima/default/docker.sock
 
-# events stack (stack name, region and profile come from samconfig.toml)
+# events stack (stack name, region, profile and parameters come from samconfig.toml,
+# which now carries the parameter_overrides the templates no longer default)
 sam build --use-container && sam deploy --no-confirm-changeset --profile perfsys
 
 # data feeds consumer (no samconfig; pass everything). Pass -t and --build-dir
@@ -1623,10 +1628,19 @@ sam build --use-container && sam deploy --no-confirm-changeset --profile perfsys
 sam build --use-container \
   -t data-feeds/consumer/template.yaml \
   --build-dir data-feeds/consumer/.aws-sam/build
+# The three parameter overrides are required: the templates no longer carry
+# defaults naming one operator's bucket and table, because the workflow never
+# overrode them and a second adopter's Lambdas silently read this account's.
 sam deploy \
   --template-file data-feeds/consumer/.aws-sam/build/template.yaml \
   --stack-name perfsys-aws-seller-marketplace-data-feeds-consumer \
   --resolve-s3 --capabilities CAPABILITY_IAM --no-confirm-changeset \
+  --parameter-overrides \
+    ProjectPrefix=perfsys-aws-seller-marketplace \
+    DataFeedsBucket=perfsys-aws-seller-marketplace-commerce-analytics-customer-data \
+    EventCardTableName=perfsys-aws-seller-marketplace-event-cards \
+    DataFeedsTopicArnParameter=/perfsys-aws-seller-marketplace/data-feeds/topic-arn \
+    DataFeedsKmsKeyArnParameter=/perfsys-aws-seller-marketplace/data-feeds/kms-key-arn \
   --profile perfsys --region us-east-1
 ```
 
