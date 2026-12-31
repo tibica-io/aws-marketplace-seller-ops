@@ -21,9 +21,57 @@ The bucket is `perfsys-aws-seller-marketplace-commerce-analytics-customer-data`.
 
 Stacks must be deployed in this order — `catalog/` depends on the KMS grant added in `infra/`.
 
-### 1. `infra/` — adopt + harden
+### 1. `infra/` — create, or adopt + harden
 
-The stack already exists (created 2025-12-26 from AWS's stock template). To re-pull the actual deployed template before any change:
+Two different situations, and this section used to document only the second. If you are
+deploying this repository for the first time, into your own account, **you are in the first
+one** and nothing below the change-set block will work: a change set cannot create a stack
+that does not exist, and `UsePreviousValue=true` has no previous value to read.
+
+#### First time: create the stack
+
+Pick the bucket name before anything else. It is yours and it is permanent — renaming it later
+means re-subscribing through the Marketplace portal and re-backfilling every year of history.
+The rest of this repository derives it from your project prefix, so use that shape unless you
+have a reason not to:
+
+```bash
+PREFIX=your-prefix                 # the same value as PROJECT_PREFIX in deploy.yml
+BUCKET=$PREFIX-commerce-analytics-customer-data
+
+aws cloudformation deploy \
+  --stack-name "$BUCKET" \
+  --template-file infra/template.yaml \
+  --parameter-overrides \
+    "S3BucketName=$BUCKET" \
+    "SnsTopicName=$PREFIX-data-feeds" \
+  --capabilities CAPABILITY_IAM \
+  --profile <your-profile> --region us-east-1
+```
+
+Then read the KMS key ARN and SNS topic ARN back out and put them in `config.toml` as
+`data_feeds.kms_key_arn` and `data_feeds.topic_arn` — `scripts/configure.py push` refuses to
+run without both, and CloudFormation resolves them at deploy time:
+
+```bash
+aws cloudformation describe-stacks --stack-name "$BUCKET" \
+  --query 'Stacks[0].Outputs' --profile <your-profile> --region us-east-1
+```
+
+**Then subscribe, in the AWS Marketplace Management Portal.** Seller account → **Settings** →
+**Data feeds**, and point the subscription at the bucket and topic this stack just made. That
+step is a console click-path with no API, which is why it is not in code. Nothing arrives until
+it is done, and the first delivery lands the following night — feeds are written between roughly
+`00:18` and `02:10 UTC`, with `AddressFeed_V1` on its own schedule near `05:56 UTC`.
+
+**Expect a silent first day.** First sighting of a feed seeds the watermark and posts nothing,
+deliberately: on day one every row in a cumulative snapshot is pre-existing state. A quiet
+channel for the first ~24 hours is the system working.
+
+#### Afterwards: adopt + harden
+
+Once the stack exists, every later change goes through a change set, because the bucket holds
+the whole history. To re-pull the actual deployed template before any change:
 
 ```bash
 aws cloudformation get-template \

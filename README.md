@@ -7,6 +7,54 @@ Operations for an AWS Marketplace seller, in two SAM stacks and one Slack channe
 - **Invoicing AWS back.** AWS pays a seller net of its listing fee and issues no invoice to them for the sale. This raises that document per payout, at the gross, with the fee reconciled to what reached the bank.
 - **CRM.** The buyer's HubSpot company record, kept current from both pipelines.
 
+## What it looks like
+
+A first-time buyer's purchase reaches the channel in seconds, naming nobody —
+the EventBridge payload carries no name and no domain, and the address that
+would name them lands about seventeen hours later. So the identification
+arrives the next morning as a reply to the card it answers:
+
+```
+🎉 New subscription                     13:09   ← EventBridge, seconds after the sale
+   Customer: 012345678901
+   Product:  Example Product
+
+   └─ 🪪 Customer identified            06:04   ← Data Feeds, +16 h 55 m
+         `012345678901` · example.com · Springfield, IL, US
+         🆕 Created in HubSpot
+```
+
+And a bank payout, which arrives as a row carrying no customer at all, is
+rendered with the lines that make it up and the invoice this repository raises
+for it:
+
+```
+💰 Disbursement — $1,155.36
+   Reference: `DAS0000000000000` · Trace: `6000000K0000`
+   Example Ltd · Example Product · $1,200.00 sale, less $36.00 fee and $8.64 VAT
+
+   └─ 🧾 Invoice to AWS — $1,200.00 · Example Ltd
+         AWS-20260924-88ca · 24 Sep 2026 · $1,200.00 invoiced; AWS paid $1,155.36
+         after retaining $36.00 listing fee + $8.64 AWS VAT on it.
+```
+
+## Is this for you
+
+It fits if you **sell on AWS Marketplace**, run Slack, and want the money side
+legible without opening Partner Central. The notification half is useful to any
+seller.
+
+The **accounting and invoicing** half assumes a VAT-registered seller, and
+ships legal wording for one jurisdiction (`EE`). Anywhere else you supply your
+own notes from your accountant — and until you do, it raises no invoices at
+all rather than guessing. That is deliberate: a declined invoice is
+recoverable, a confidently wrong one on a filed document is not.
+
+It is **production software for a single operator**, running live against a
+real seller account. There is one maintainer, no support commitment and no API
+stability promise — the modules are shaped by one account's needs and will
+change when those change. Issues and pull requests are welcome.
+
 Apache-2.0. Nothing operator-specific lives in this repository — see [Configuration](#configuration) and [`docs/setup.md`](docs/setup.md).
 
 For Marketplace **Seller Data Feeds** (the daily CSV ingestion + Glue/Athena catalog), see [`data-feeds/`](data-feeds/README.md).
